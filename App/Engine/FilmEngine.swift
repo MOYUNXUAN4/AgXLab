@@ -148,7 +148,7 @@ final class FilmEngine {
         if aspect == .xpan || aspect == .rbPortrait || aspect == .rbLandscape {
             target = aspect.landscapeRatio
         } else {
-            target = sourceWidth >= sourceHeight ? aspect.landscapeRatio : (1.0 / aspect.landscapeRatio)
+            target = sourceWidth > sourceHeight ? aspect.landscapeRatio : (1.0 / aspect.landscapeRatio)
         }
         if abs(srcRatio - target) < 0.005 {
             return SIMD4(0, 0, 1, 1)

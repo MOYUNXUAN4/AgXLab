@@ -65,6 +65,9 @@ final class AgXLabTests: XCTestCase {
     }
 
     func testSensorMappingAndLensMirroring() {
+        let square = FilmEngine.cropRect(sourceWidth:1200,sourceHeight:1200,aspect:.full35)
+        XCTAssertEqual(square.z,2.0/3.0,accuracy:0.001)
+        XCTAssertEqual(square.w,1)
         let pt = CGPoint(x:0.25,y:0.75)
         XCTAssertEqual(CameraController.sensorPoint(pt,angle:0,mirrored:true),CGPoint(x:0.75,y:0.75))
         XCTAssertEqual(CameraController.sensorPoint(pt,angle:90,mirrored:true),CGPoint(x:0.75,y:0.25))

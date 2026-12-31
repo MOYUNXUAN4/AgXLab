@@ -516,9 +516,7 @@ struct DarkroomEditorView: View {
         case .film:
             ScrollView {
                 VStack(spacing: 8) {
-                    toolGuide("先选胶卷，定下照片的色彩和反差。想直接调光或调色，可以开启中性底色。")
-                        .padding(.horizontal, 14)
-                    Toggle("中性底色", isOn: $recipe.post.neutralBase)
+                    Toggle("中性底色 · 跳过胶卷和印相", isOn: $recipe.post.neutralBase)
                         .font(.caption)
                         .tint(brass)
                         .padding(.horizontal, 14)
@@ -538,7 +536,7 @@ struct DarkroomEditorView: View {
                         .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 14)
-                    toolGuide(currentStock.guideText)
+                    toolGuide(recipe.post.neutralBase ? "保留原始色彩，选择下方胶卷可重新启用胶片效果。" : currentStock.guideText)
                         .padding(.horizontal, 14)
 
                     VStack(alignment: .leading, spacing: 12) {
@@ -554,7 +552,7 @@ struct DarkroomEditorView: View {
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 8) {
                                             ForEach(stocks) { stock in
-                                                let selected = recipe.filmId == stock.id
+                                                let selected = !recipe.post.neutralBase && recipe.filmId == stock.id
                                                 Button {
                                                     recipe.selectFilm(stock)
                                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -602,9 +600,11 @@ struct DarkroomEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     let papers = FilmPack.shared.compatiblePapers(for: currentStock)
-                    toolGuide("相纸决定印出来的明暗、反差和色调。换一款相纸，就像换一种印相材料。")
+                    toolGuide("相纸改变成片的冷暖和明暗反差。印相曝光越高，负片印出的照片越暗。")
                         .padding(.horizontal, 16)
-                    if currentStock.isSlide {
+                    if recipe.post.neutralBase {
+                        enableFilmButton
+                    } else if currentStock.isSlide {
                         Text("反转片可直接在灯箱上观看。请选择负片胶卷来体验相纸印相。")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.65))
@@ -641,6 +641,7 @@ struct DarkroomEditorView: View {
                         }
                     }
 
+                    if !recipe.post.neutralBase && !currentStock.isSlide {
                     VStack(spacing: 12) {
                         MechanicalDialView(
                             title: "印相曝光时间",
@@ -660,6 +661,7 @@ struct DarkroomEditorView: View {
                         )
                     }
                     .padding(.horizontal, 16)
+                    }
                 }
             }
 
@@ -672,7 +674,12 @@ struct DarkroomEditorView: View {
         case .enlarger:
             ScrollView {
                 VStack(spacing: 12) {
-                    toolGuide("用青、品红、黄滤镜微调整张印相的偏色。每次少量调整，观察肤色和中性区域。")
+                    if recipe.post.neutralBase {
+                        enableFilmButton
+                    } else if currentStock.isSlide || currentStock.isBW {
+                        toolGuide("彩色放大机用于彩色负片印相。请在「胶卷」中选择彩色负片，再调整滤镜。")
+                    } else {
+                    toolGuide("放大机用有色滤镜调节印相偏色。青与红、品红与绿、黄与蓝互补。一次只动一项，观察白色物体是否自然。")
                     MechanicalDialView(
                         title: "青色二向色滤镜 (C)",
                         value: $recipe.enlargerCyan,
@@ -700,6 +707,7 @@ struct DarkroomEditorView: View {
                         formatValue: { String(format: "%+.2f Y", $0) },
                         accentColor: Color(red: 0.96, green: 0.84, blue: 0.20)
                     )
+                    }
                 }
                 .padding(.horizontal, 16)
             }
@@ -811,7 +819,7 @@ struct DarkroomEditorView: View {
                             Text("石英日期后背印记")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(.white)
-                            Text("在画面右下角烙印复古橙红 LED 胶片日期")
+                            Text("右下角显示年、月、日。缺少拍摄时间时使用导入日期。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.white.opacity(0.55))
                         }
@@ -822,6 +830,11 @@ struct DarkroomEditorView: View {
                 .padding(.top, 4)
             }
         }
+    }
+
+    private var enableFilmButton: some View {
+        Button("中性底色已跳过印相，点此启用胶卷") { recipe.post.neutralBase = false }
+            .font(.caption).foregroundStyle(brass).padding(.horizontal,16)
     }
 
     private func toolGuide(_ text: String) -> some View {

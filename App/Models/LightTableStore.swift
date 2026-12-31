@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Photos
 import SwiftUI
 import UIKit
@@ -57,6 +58,18 @@ final class LightTableStore: ObservableObject {
         (frames.map(\.frameNumber).max() ?? 0) + 1
     }
 
+    // Preserve the day on the camera's local calendar, even when importing in a different time zone.
+    static func imageDate(_ data:Data) -> Date? {
+        guard let src = CGImageSourceCreateWithData(data as CFData,nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [String:Any],
+              let exif = properties[kCGImagePropertyExifDictionary as String] as? [String:Any],
+              let date = exif[kCGImagePropertyExifDateTimeOriginal as String] as? String else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier:"en_US_POSIX")
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        return formatter.date(from:date)
+    }
+
     /// Persists a newly captured or imported photo (HEIF/JPEG/ProRAW DNG) and develops its thumbnail.
     @discardableResult
     func addFrame(data: Data, isProRAW: Bool, recipe: DevelopRecipe) -> DarkroomFrame? {
@@ -73,7 +86,7 @@ final class LightTableStore: ObservableObject {
 
         let frame = DarkroomFrame(
             id: id,
-            capturedAt: Date(),
+            capturedAt: Self.imageDate(data) ?? Date(),
             frameNumber: nextFrameNumber,
             originalFilename: filename,
             isProRAW: isProRAW,

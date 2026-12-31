@@ -57,7 +57,7 @@ struct CameraView: View {
             camera.requestAndStart()
             #if DEBUG && targetEnvironment(simulator)
             let args = ProcessInfo.processInfo.arguments
-            if args.contains("-demo-manual") { camera.setManualMode(true) }
+            if args.contains("-demo-manual") { camera.setManualMode(true); activeRecipe.showDateImprint = true }
             if args.contains("-demo-editor") && store.frames.isEmpty {
                 camera.capturePhoto { data, _ in
                     var demo = activeRecipe
@@ -216,6 +216,13 @@ struct CameraView: View {
                     FinderGlass()
                 }
 
+                if activeRecipe.showDateImprint && !camera.permissionDenied {
+                    TimelineView(.periodic(from: .now, by: 60)) { time in
+                        Canvas { context, size in
+                            context.withCGContext { QuartzDate.draw(time.date, in:$0, imageSize:size) }
+                        }
+                    }.allowsHitTesting(false)
+                }
                 if let pt = camera.focusIndicatorPoint {
                     Rectangle()
                         .strokeBorder(brass, lineWidth: 1.5)
@@ -414,7 +421,7 @@ struct CameraView: View {
                 }
             case .shutter:
                 MechanicalDialView(
-                    title: "快门 · 越快越能定格运动",
+                    title: camera.cameraPosition == .back ? "主摄 · 快门越快越能定格运动" : "快门 · 越快越能定格运动",
                     value: Binding(
                         get: { camera.manualShutterLog2 },
                         set: { newVal in
@@ -424,7 +431,7 @@ struct CameraView: View {
                     ),
                     range: camera.minShutterLog2...camera.maxShutterLog2,
                     step: 0.25,
-                    defaultValue: -7.0,
+                    defaultValue: min(camera.maxShutterLog2,max(camera.minShutterLog2,-7.0)),
                     formatValue: { CameraController.formatShutter(log2Seconds: $0) }
                 )
 
@@ -844,7 +851,7 @@ struct FilmStockSheet: View {
                 }
             }
             .background(Color(red: 0.05, green: 0.05, blue: 0.06).ignoresSafeArea())
-            .searchable(text: $searchText, prompt: "搜索胶卷名称或 ISO（如 Portra、Eterna、Velvia）")
+            .searchable(text: $searchText, prompt: "搜胶卷、ISO 或场景，如人像、暖黄、夜景")
             .navigationTitle("装载胶卷（\(FilmPack.shared.films.count) 款）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
