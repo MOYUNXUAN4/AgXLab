@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import PhotosUI
 import ImageIO
 
@@ -96,11 +96,15 @@ struct FilmCartridge: View {
             if let photo = library.image(stock.id) {
                 Image(uiImage: photo).resizable().scaledToFill()
             } else {
-                VStack(spacing: 4) {
-                    Text("ISO \(stock.iso)").font(.system(size: 10, weight: .bold, design: .monospaced))
-                    Text("暂无实拍").font(.system(size: 9))
-                }
-                .foregroundStyle(.secondary)
+                IllustratedCartridge(stock: stock, width: width * 0.67)
+                    .frame(width: width, height: width)
+                    .overlay(alignment: .bottomTrailing) {
+                        Text("示意")
+                            .font(.system(size: 8, weight: .medium))
+                            .padding(.horizontal, 3).padding(.vertical, 2)
+                            .foregroundStyle(.white)
+                            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
+                    }
             }
         }
         .frame(width: width, height: width)
@@ -125,7 +129,8 @@ struct StockPhotoDetail: View {
                     if let photo = library.image(stock.id, large: true) {
                         Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 380)
                     } else {
-                        Text("暂未收录这款胶卷的实物照片。").padding(.vertical, 32)
+                        IllustratedCartridge(stock: stock, width: 145)
+                        Text("胶卷示意图 · 可以用自己的实拍替换").font(.caption).foregroundStyle(.secondary)
                     }
                     if library.custom.contains(stock.id) {
                         Text("我的实拍 · 仅保存在本机")

@@ -138,7 +138,7 @@ struct FilmCabinetView: View {
         let terms = query.split(whereSeparator: \.isWhitespace)
         let stocks = FilmPack.shared.films
         let photographed = stocks.filter { photos.hasPhoto($0.id) }
-        let ordered = photosOnly ? photographed : photographed + stocks.filter { !photos.hasPhoto($0.id) }
+        let ordered = photosOnly ? photographed : stocks
         return ordered.filter { stock in
             guard category == nil || stock.stockCategory == category else { return false }
             let searchText = "\(stock.name) \(stock.shortCode) ISO \(stock.iso) \(stock.processTag) \(stock.stockCategory.displayName) \(stock.guideText) \(stock.id)"
@@ -343,15 +343,12 @@ private struct FilmCabinetCard: View {
     let previews: FilmCabinetPreviews
 
     @State private var sample: UIImage?
-    @ObservedObject private var library = StockPhotoLibrary.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .bottomLeading) {
                 HStack(spacing: 3) {
-                    if library.hasPhoto(stock.id) {
-                        FilmCartridge(stock: stock, width: 85)
-                    }
+                    FilmCartridge(stock: stock, width: 85)
                     contactPrint
                         .overlay(alignment: .bottomTrailing) {
                             Text("试片").font(.system(size: 9, weight: .medium))
@@ -383,7 +380,7 @@ private struct FilmCabinetCard: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) {
                     tag("ISO \(stock.iso)")
-                    tag(library.hasPhoto(stock.id) ? stock.processTag : "暂无实拍")
+                    tag(stock.processTag)
                 }
                 Text("ISO \(stock.iso) · \(stock.processTag)")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
