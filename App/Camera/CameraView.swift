@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import MetalKit
 import SwiftUI
 
@@ -45,13 +46,44 @@ struct CameraView: View {
             LinearGradient(colors: [Color(white:0.16), Color(white:0.045), Color(white:0.10)], startPoint:.top, endPoint:.bottom).ignoresSafeArea()
             VStack(spacing: 0) {
                 topMechanicalBar
+                    .opacity(camera.hardwareControlsFullscreen ? 0 : 1)
                 finder
+                // Exposure compensation / manual dial directly beneath viewfinder
+                exposureControlStrip
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+                    .opacity(camera.hardwareControlsFullscreen ? 0 : 1)
+                // Zoom & mode bar directly above shutter deck
                 zoomAndGaugeBar
-                // Bottom mechanical control deck
+                    .opacity(camera.hardwareControlsFullscreen ? 0 : 1)
+                // Bottom shutter deck
                 bottomDeck
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
+                    .opacity(camera.hardwareControlsFullscreen ? 0 : 1)
             }
+            .animation(.easeInOut(duration: 0.18), value: camera.hardwareControlsFullscreen)
+
+            HardwareShutterBridge(
+                isEnabled: !showStockSheet && !showQuickLab && !camera.permissionDenied && !camera.changingInput,
+                onBegan: {
+                    guard !camera.isCapturing else { return }
+                    camera.beginHalfPressFocusLock(aspect: activeRecipe.aspectRatio)
+                },
+                onEnded: {
+                    guard !camera.isCapturing else {
+                        camera.endHalfPressFocusLock(restoreContinuous: true)
+                        return
+                    }
+                    triggerShutter()
+                    camera.endHalfPressFocusLock(restoreContinuous: true)
+                },
+                onCancelled: {
+                    camera.endHalfPressFocusLock(restoreContinuous: true)
+                }
+            )
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
         }
         .onAppear {
             camera.requestAndStart()
@@ -129,19 +161,50 @@ struct CameraView: View {
                 }.frame(minHeight:44)
             }.accessibilityLabel("画幅和底片规格")
             Spacer(minLength:0)
-            Button { showStockSheet = true } label: {
-                HStack(spacing:5) {
-                    RoundedRectangle(cornerRadius:1).fill(currentStock.accentColor).frame(width:6,height:18)
-                    Text(activeRecipe.post.neutralBase ? "中性" : currentStock.shortCode).font(.system(size:12,weight:.bold,design:.monospaced))
+            // Standalone Flash button (directly toggle Off / Auto / On)
+            Button {
+                camera.toggleFlash()
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                Image(systemName: flashIconName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(camera.flashMode == .off ? .white.opacity(0.72) : brass)
+                    .frame(width: 38, height: 44)
+            }
+            .disabled(camera.isManualMode)
+            .opacity(camera.isManualMode ? 0.32 : 1)
+            .accessibilityLabel("闪光灯，\(flashAccessibilityText)")
+
+            // Recipes & quick darkroom button (swapped from bottom-right)
+            Button { showQuickLab = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "dial.medium.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(brass)
+                    Text(activeRecipe.styleStrength == 100 ? "配方" : "配方 \(Int(activeRecipe.styleStrength))%")
+                        .font(.system(size: 12, weight: .bold))
                 }
-                .padding(7).background(.black.opacity(0.5),in:RoundedRectangle(cornerRadius:4))
-                .frame(minHeight:44)
-            }.accessibilityLabel("更换胶卷，\(currentStock.name)")
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                .frame(minHeight: 44)
+            }
+            .accessibilityLabel("配方与风格参数")
+
             settingsMenu
         }
         .lineLimit(1).minimumScaleFactor(0.68)
         .buttonStyle(.plain).foregroundStyle(.white)
         .padding(.horizontal,14).padding(.vertical,4)
+    }
+
+    private var flashAccessibilityText: String {
+        switch camera.flashMode {
+        case .off: return "关闭"
+        case .auto: return "自动"
+        case .on: return "开启"
+        @unknown default: return "关闭"
+        }
     }
 
     private var settingsMenu: some View {
@@ -151,15 +214,11 @@ struct CameraView: View {
             }
             Section("拍摄") {
                 if camera.supportsProRAW { Toggle("Apple ProRAW",isOn:$camera.useProRAW) }
-                Button { camera.toggleFlash() } label: {
-                    Label("闪光灯 · " + (camera.flashMode == .off ? "关闭" : camera.flashMode == .auto ? "自动" : "开启"),systemImage:flashIconName)
-                }
-                .disabled(camera.isManualMode)
                 Toggle("日期印记",isOn:$activeRecipe.showDateImprint)
                 Toggle("胶片黑边",isOn:$activeRecipe.showFilmBorder)
             }
         } label: {
-            Image(systemName:"slider.horizontal.3").frame(width:40,height:44)
+            Image(systemName:"slider.horizontal.3").frame(width:36,height:44)
         }.accessibilityLabel("取景与拍摄设置")
     }
 
@@ -225,6 +284,20 @@ struct CameraView: View {
                         }
                     }.allowsHitTesting(false)
                 }
+                if camera.halfPressLocked {
+                    VStack {
+                        Text("AE / AF 锁定")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(brass))
+                            .padding(.top, 10)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
                 if let pt = camera.focusIndicatorPoint {
                     Rectangle()
                         .strokeBorder(brass, lineWidth: 1.5)
@@ -246,7 +319,8 @@ struct CameraView: View {
     }
 
     private var zoomAndGaugeBar: some View {
-        HStack(spacing: 2) {
+        let nearestStop = camera.availableZoomStops.min { abs($0 - camera.zoomFactor) < abs($1 - camera.zoomFactor) }
+        return HStack(spacing: 2) {
             Button {
                 activeManualDial = .shutter
                 camera.setManualMode(!camera.isManualMode)
@@ -254,21 +328,23 @@ struct CameraView: View {
                 HStack(spacing:3) {
                     Text(camera.isManualMode ? "M 手动" : "A 自动").font(.system(size:12,weight:.bold))
                     Image(systemName:"chevron.up.chevron.down").font(.system(size:9))
-                }.foregroundStyle(brass).frame(width:72,height:44)
+                }.foregroundStyle(brass).frame(width:72,height:42)
             }.disabled(camera.changingInput || camera.isCapturing)
             Spacer(minLength:0)
             ForEach(camera.availableZoomStops, id:\.self) { stop in
-                let selected = abs(camera.zoomFactor - stop) < 0.08
+                let exact = abs(camera.zoomFactor - stop) < 0.08
+                let active = exact || (nearestStop == stop)
+                let shownFactor = (active && !exact) ? camera.zoomFactor : stop
                 Button {
                     camera.setZoom(displayFactor:stop)
                     UISelectionFeedbackGenerator().selectionChanged()
                 } label: {
-                    Text(String(format:"%g×",Double(stop)))
+                    Text(String(format: shownFactor.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f×" : "%.1f×", Double(shownFactor)))
                         .font(.system(size:12,weight:.semibold,design:.monospaced))
-                        .foregroundStyle(selected ? brass : .white.opacity(0.74))
-                        .frame(minWidth:30,maxWidth:42,minHeight:44)
+                        .foregroundStyle(active ? brass : .white.opacity(0.74))
+                        .frame(minWidth:32,maxWidth:46,minHeight:42)
                         .overlay(alignment:.bottom) {
-                            if selected { Capsule().fill(brass).frame(width:16,height:2).padding(.bottom,8) }
+                            if active { Capsule().fill(brass).frame(width:16,height:2).padding(.bottom,7) }
                         }
                 }
             }
@@ -277,97 +353,106 @@ struct CameraView: View {
                 Button { camera.useProRAW.toggle() } label: {
                     Text("RAW").font(.system(size:11,weight:.heavy))
                         .foregroundStyle(camera.useProRAW ? brass : .gray)
-                        .frame(width:37,height:44)
+                        .frame(width:37,height:42)
                 }
             }
             Button { camera.switchCamera() } label: {
-                Image(systemName:"arrow.triangle.2.circlepath.camera").frame(width:42,height:44)
+                Image(systemName:"arrow.triangle.2.circlepath.camera").frame(width:42,height:42)
             }.accessibilityLabel("切换前后镜头")
         }
         .padding(.horizontal,8).buttonStyle(.plain)
     }
 
+    @ViewBuilder
+    private var exposureControlStrip: some View {
+        if camera.isManualMode {
+            manualControlStrip
+        } else {
+            MechanicalDialView(
+                title: "曝光补偿 (EV)",
+                value: $activeRecipe.exposureEV,
+                range: -3.0...3.0,
+                step: 0.1,
+                defaultValue: 0.0,
+                formatValue: { v in String(format: "%+.1f EV", v) }, accentColor: brass
+            )
+        }
+    }
+
     private var bottomDeck: some View {
-        VStack(spacing: 10) {
-            if camera.isManualMode {
-                manualControlStrip
-            } else {
-                MechanicalDialView(
-                    title: "曝光补偿 (EV)",
-                    value: $activeRecipe.exposureEV,
-                    range: -3.0...3.0,
-                    step: 0.1,
-                    defaultValue: 0.0,
-                    formatValue: { v in String(format: "%+.1f EV", v) }, accentColor: brass
-                )
-            }
-
-            HStack(alignment: .center) {
-                // Left: Last frame thumbnail
-                Button {
-                    if let latest = store.frames.first {
-                        onOpenFrame(latest)
+        HStack(alignment: .center) {
+            // Left: Last frame thumbnail
+            Button {
+                if let latest = store.frames.first {
+                    onOpenFrame(latest)
+                } else {
+                    onOpenLightTable()
+                }
+            } label: {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color(white: 0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                        )
+                    if let latest = store.frames.first, let thumb = store.thumbnail(for: latest) {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
                     } else {
-                        onOpenLightTable()
+                        Image(systemName: "photo.stack")
+                            .font(.system(size: 18))
+                            .foregroundStyle(.white.opacity(0.55))
                     }
-                } label: {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color(white: 0.12))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-                            )
-                        if let latest = store.frames.first, let thumb = store.thumbnail(for: latest) {
-                            Image(uiImage: thumb)
-                                .resizable()
-                                .scaledToFill()
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                        } else {
-                            Image(systemName: "photo.stack")
-                                .font(.system(size: 18))
-                                .foregroundStyle(.white.opacity(0.55))
-                        }
-                    }
-                    .frame(width: 52, height: 52)
                 }
-                .buttonStyle(.plain)
+                .frame(width: 52, height: 52)
+            }
+            .buttonStyle(.plain)
 
-                Spacer()
+            Spacer()
 
-                Button { triggerShutter() } label: {
-                    ReleaseButtonFace(busy: camera.isCapturing)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("拍照")
-                .disabled(camera.isCapturing || camera.permissionDenied || camera.changingInput)
+            Button { triggerShutter() } label: {
+                ReleaseButtonFace(busy: camera.isCapturing)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("拍照")
+            .disabled(camera.isCapturing || camera.permissionDenied || camera.changingInput)
 
-                Spacer()
+            Spacer()
 
-                // Right: Quick Darkroom Chemistry, Presets & Gauge drawer
-                Button {
-                    showQuickLab = true
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: "dial.medium.fill")
+            // Right: Film stock switcher with 3D roll preview (swapped from top-right)
+            Button {
+                showStockSheet = true
+            } label: {
+                VStack(spacing: 2) {
+                    if activeRecipe.post.neutralBase {
+                        Image(systemName: "circle.lefthalf.filled")
                             .font(.system(size: 20))
                             .foregroundStyle(brass)
-                        Text(activeRecipe.styleStrength == 100 ? "配方" : "配方 \(Int(activeRecipe.styleStrength))%")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .frame(height: 32)
+                    } else {
+                        FilmCartridge(stock: currentStock, width: 24, height: 34)
                     }
-                    .frame(width: 56, height: 52)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color(white: 0.12))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                            )
-                    )
+                    Text(activeRecipe.post.neutralBase ? "中性" : currentStock.shortCode)
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.84))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.62)
                 }
-                .buttonStyle(.plain)
+                .frame(width: 62, height: 52)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color(white: 0.11))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                        )
+                )
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("更换胶卷，\(currentStock.name)")
         }
     }
 
@@ -908,5 +993,72 @@ enum PreviewRate {
     static func target(thermal: ProcessInfo.ThermalState, lowPower: Bool, neural: Bool) -> Int {
         if thermal == .critical { return 15 }
         return lowPower || neural || thermal == .serious || thermal == .fair ? 30 : 60
+    }
+}
+
+/// Bridges Apple Camera Control and hardware volume shutter buttons (.began half-press focus lock, .ended capture, .cancelled release).
+private struct HardwareShutterBridge: UIViewRepresentable {
+    let isEnabled: Bool
+    let onBegan: () -> Void
+    let onEnded: () -> Void
+    let onCancelled: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onBegan: onBegan, onEnded: onEnded, onCancelled: onCancelled)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        if #available(iOS 17.2, *) {
+            let interaction = AVCaptureEventInteraction(
+                primary: { event in
+                    context.coordinator.handle(event)
+                },
+                secondary: { event in
+                    context.coordinator.handle(event)
+                }
+            )
+            interaction.isEnabled = isEnabled
+            view.addInteraction(interaction)
+            context.coordinator.interaction = interaction
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onBegan = onBegan
+        context.coordinator.onEnded = onEnded
+        context.coordinator.onCancelled = onCancelled
+        if #available(iOS 17.2, *), let interaction = context.coordinator.interaction as? AVCaptureEventInteraction {
+            interaction.isEnabled = isEnabled
+        }
+    }
+
+    final class Coordinator {
+        var onBegan: () -> Void
+        var onEnded: () -> Void
+        var onCancelled: () -> Void
+        var interaction: AnyObject?
+
+        init(onBegan: @escaping () -> Void, onEnded: @escaping () -> Void, onCancelled: @escaping () -> Void) {
+            self.onBegan = onBegan
+            self.onEnded = onEnded
+            self.onCancelled = onCancelled
+        }
+
+        @available(iOS 17.2, *)
+        func handle(_ event: AVCaptureEvent) {
+            switch event.phase {
+            case .began:
+                onBegan()
+            case .ended:
+                onEnded()
+            case .cancelled:
+                onCancelled()
+            @unknown default:
+                break
+            }
+        }
     }
 }

@@ -15,6 +15,8 @@ final class CameraController: NSObject, ObservableObject {
     @Published var isCapturing = false
     @Published var flashMode: AVCaptureDevice.FlashMode = .off
     @Published var focusIndicatorPoint: CGPoint?
+    @Published var halfPressLocked = false
+    @Published var hardwareControlsFullscreen = false
 
     // Manual professional camera controls
     @Published var isManualMode = false
@@ -50,6 +52,8 @@ final class CameraController: NSObject, ObservableObject {
     private let photoOutput = AVCapturePhotoOutput()
     private var currentInput: AVCaptureDeviceInput?
     private var currentDevice: AVCaptureDevice?
+    private var zoomObservation: NSKeyValueObservation?
+    private var wideZoomBase: CGFloat = 1.0
     private var isConfigured = false
 
     private let pixelBufferLock = NSLock()
@@ -173,6 +177,10 @@ final class CameraController: NSObject, ObservableObject {
             photoOutput.maxPhotoQualityPrioritization = .quality
         }
 
+        if #available(iOS 18.0, *), session.supportsControls {
+            session.setControlsDelegate(self, queue: sessionQueue)
+        }
+
         session.commitConfiguration()
         isConfigured = true
         configureInput(for: position)
@@ -271,6 +279,10 @@ final class CameraController: NSObject, ObservableObject {
         let durMax = min(0.5, CMTimeGetSeconds(fmt.maxExposureDuration))
         let curDur = max(durMin, min(durMax, CMTimeGetSeconds(device.exposureDuration)))
         let hasProRAW = (position == .back) && photoOutput.isAppleProRAWSupported
+
+        wideZoomBase = wideZoom
+        configureHardwareControls(for: device)
+        observeHardwareZoom(for: device, wideBase: wideZoom)
 
         session.commitConfiguration()
         let supportsFocus = device.isLockingFocusWithCustomLensPositionSupported
@@ -529,6 +541,98 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
+    private func configureHardwareControls(for device: AVCaptureDevice) {
+        #if !targetEnvironment(simulator)
+        if #available(iOS 18.0, *), session.supportsControls {
+            for existing in session.controls {
+                session.removeControl(existing)
+            }
+            let zoomSlider = AVCaptureSystemZoomSlider(device: device)
+            if session.canAddControl(zoomSlider) {
+                session.addControl(zoomSlider)
+            }
+            let exposureSlider = AVCaptureSystemExposureBiasSlider(device: device)
+            if session.canAddControl(exposureSlider) {
+                session.addControl(exposureSlider)
+            }
+        }
+        #endif
+    }
+
+    private func observeHardwareZoom(for device: AVCaptureDevice, wideBase: CGFloat) {
+        zoomObservation?.invalidate()
+        let base = max(0.5, wideBase)
+        zoomObservation = device.observe(\.videoZoomFactor, options: [.new]) { [weak self] dev, _ in
+            let display = max(0.5, ((dev.videoZoomFactor / base) * 10).rounded() / 10)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if abs(self.zoomFactor - display) >= 0.05 {
+                    self.zoomFactor = display
+                }
+            }
+        }
+    }
+
+    /// Half-press / shutter-begin AE/AF focus preparation for Apple Camera Control & hardware shutter buttons.
+    func beginHalfPressFocusLock(aspect: FilmAspectRatio) {
+        let center = CGPoint(x: 0.5, y: 0.5)
+        DispatchQueue.main.async {
+            self.halfPressLocked = true
+            self.focusIndicatorPoint = center
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #if !targetEnvironment(simulator)
+        var source = center
+        if let buffer = latestPixelBuffer {
+            let crop = FilmEngine.cropRect(sourceWidth: CVPixelBufferGetWidth(buffer),
+                                           sourceHeight: CVPixelBufferGetHeight(buffer), aspect: aspect)
+            source.x = CGFloat(crop.x) + source.x * CGFloat(crop.z)
+            source.y = CGFloat(crop.y) + source.y * CGFloat(crop.w)
+        }
+        let target = source
+        sessionQueue.async {
+            guard let device = self.currentDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                let sensorPt = Self.sensorPoint(target, angle: self.portraitAngle, mirrored: device.position == .front)
+                if !self.isManualFocus, device.isFocusPointOfInterestSupported, device.isFocusModeSupported(.autoFocus) {
+                    device.focusPointOfInterest = sensorPt
+                    device.focusMode = .autoFocus
+                }
+                if device.exposureMode != .custom, device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.autoExpose) {
+                    device.exposurePointOfInterest = sensorPt
+                    device.exposureMode = .autoExpose
+                }
+            } catch {}
+        }
+        #endif
+    }
+
+    /// Releases half-press AE/AF lock after full capture or cancellation.
+    func endHalfPressFocusLock(restoreContinuous: Bool) {
+        DispatchQueue.main.async {
+            self.halfPressLocked = false
+            self.focusIndicatorPoint = nil
+        }
+        guard restoreContinuous else { return }
+        #if !targetEnvironment(simulator)
+        sessionQueue.async {
+            guard let device = self.currentDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                if !self.isManualFocus, device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.exposureMode != .custom, device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+            } catch {}
+        }
+        #endif
+    }
+
     /// Captures a ProRAW DNG (when supported and enabled) or full-resolution HEIF still photo.
     func capturePhoto(completion: @escaping (Data, Bool) -> Void) {
         let haptic = UIImpactFeedbackGenerator(style: .heavy)
@@ -620,6 +724,29 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
         frameNumber &+= 1
         _latestPixelBuffer = pb
         pixelBufferLock.unlock()
+    }
+}
+
+@available(iOS 18.0, *)
+extension CameraController: AVCaptureSessionControlsDelegate {
+    func sessionControlsDidBecomeActive(_ session: AVCaptureSession) {}
+
+    func sessionControlsWillEnterFullscreenAppearance(_ session: AVCaptureSession) {
+        DispatchQueue.main.async {
+            self.hardwareControlsFullscreen = true
+        }
+    }
+
+    func sessionControlsWillExitFullscreenAppearance(_ session: AVCaptureSession) {
+        DispatchQueue.main.async {
+            self.hardwareControlsFullscreen = false
+        }
+    }
+
+    func sessionControlsDidBecomeInactive(_ session: AVCaptureSession) {
+        DispatchQueue.main.async {
+            self.hardwareControlsFullscreen = false
+        }
     }
 }
 
