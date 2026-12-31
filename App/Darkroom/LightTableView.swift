@@ -10,16 +10,31 @@ struct LightTableView: View {
     var onSelectFrame: (DarkroomFrame) -> Void
 
     @State private var pickerItems: [PhotosPickerItem] = []
-    @State private var isImporting = false
+    @State private var importProgress: ImportProgress?
     @State private var isSelectionMode = false
     @State private var selectedIds: Set<UUID> = []
     @State private var isGeneratingSheet = false
     @State private var shareItems: [Any]?
     @AppStorage("lighttable.neutral") private var neutralImport = false
     @State private var syncConfirmation = false
+    @State private var deletion: DeletionRequest?
+    @State private var operationMessage: String?
 
+    private let importLimit = 24
     private let brass = Color(red: 0.92, green: 0.68, blue: 0.28)
     private let columns = [GridItem(.adaptive(minimum: 155), spacing: 12)]
+
+    private struct DeletionRequest {
+        let ids: Set<UUID>
+        let all: Bool
+    }
+
+    private struct ImportProgress {
+        let total: Int
+        var completed = 0
+    }
+
+    private var isBusy: Bool { importProgress != nil || isGeneratingSheet }
 
     var body: some View {
         NavigationStack {
@@ -57,17 +72,28 @@ struct LightTableView: View {
                     }
                 }
 
-                if isImporting || isGeneratingSheet {
+                if isBusy {
                     Color.black.opacity(0.55).ignoresSafeArea()
                     VStack(spacing: 10) {
-                        ProgressView().tint(brass)
-                        Text(isGeneratingSheet ? "正在印制接触印样…" : "正在导入底片…")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
+                        if let progress = importProgress {
+                            ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                                .tint(brass)
+                                .frame(width: 140)
+                            Text("正在导入底片 \(progress.completed)/\(progress.total)")
+                                .font(.system(size: 12, weight: .semibold))
+                        } else {
+                            ProgressView().tint(brass)
+                            Text("正在印制接触印样…")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
                     }
+                    .foregroundStyle(.white)
                     .padding(20)
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.12)))
                 }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                storageSummary
             }
             .navigationTitle("暗房灯箱")
             .navigationBarTitleDisplayMode(.inline)
@@ -80,21 +106,32 @@ struct LightTableView: View {
                         }
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(brass)
+                        .disabled(isBusy)
                     }
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Toggle("中性导入 · 原比例无胶片",isOn:$neutralImport)
+                        if !store.frames.isEmpty {
+                            Button(role: .destructive) {
+                                confirmDeletion(ids: Set(store.frames.map(\.id)), all: true)
+                            } label: {
+                                Label("删除全部底片", systemImage: "trash")
+                            }
+                        }
                     } label: {
                         Image(systemName:neutralImport ? "circle.lefthalf.filled" : "film")
-                    }.accessibilityLabel("导入设置")
+                    }
+                    .accessibilityLabel("灯箱设置")
+                    .disabled(isBusy)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     PhotosPicker(
                         selection: $pickerItems,
-                        maxSelectionCount: 24,
+                        maxSelectionCount: importLimit,
                         matching: .images,
+                        preferredItemEncoding: .current,
                         photoLibrary: .shared()
                     ) {
                         HStack(spacing: 4) {
@@ -104,12 +141,14 @@ struct LightTableView: View {
                         }
                         .foregroundStyle(brass)
                     }
+                    .disabled(isBusy)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if store.canUndoRecipeSync {
                         Button("撤销同步") { store.undoLastRecipeSync() }
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(brass)
+                            .disabled(isBusy)
                     }
                 }
             }
@@ -133,7 +172,43 @@ struct LightTableView: View {
             } message: {
                 Text("将粘贴全部配方、画幅和局部蒙版。可撤销最近一次同步。")
             }
+            .confirmationDialog(
+                deletion?.all == true ? "删除全部 \(deletion?.ids.count ?? 0) 张底片？"
+                    : "删除所选 \(deletion?.ids.count ?? 0) 张底片？",
+                isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
+                titleVisibility: .visible,
+                presenting: deletion
+            ) { request in
+                Button("删除 \(request.ids.count) 张底片", role: .destructive) {
+                    deleteFrames(request)
+                }
+                Button("取消", role: .cancel) {}
+            } message: { _ in
+                Text("将永久移除 AgXLab 灯箱中的底片文件、配方和预览。iPhone 系统相册中的照片会保留。")
+            }
+            .alert("灯箱", isPresented: Binding(
+                get: { operationMessage != nil },
+                set: { if !$0 { operationMessage = nil } }
+            )) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(operationMessage ?? "")
+            }
         }
+    }
+
+    private var storageSummary: some View {
+        let usage = store.storageBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        return HStack {
+            Text("\(store.frames.count) 张底片")
+            Spacer()
+            Label(usage.map { "底片与预览占用 \($0)" } ?? "正在统计存储空间…", systemImage: "internaldrive")
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.white.opacity(0.7))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(white: 0.07))
     }
 
     private var emptyLightTable: some View {
@@ -152,8 +227,9 @@ struct LightTableView: View {
 
             PhotosPicker(
                 selection: $pickerItems,
-                maxSelectionCount: 24,
+                maxSelectionCount: importLimit,
                 matching: .images,
+                preferredItemEncoding: .current,
                 photoLibrary: .shared()
             ) {
                 Label("导入相册照片 / ProRAW", systemImage: "photo.badge.plus")
@@ -163,6 +239,7 @@ struct LightTableView: View {
                     .padding(.vertical, 11)
                     .background(Capsule().fill(brass))
             }
+            .disabled(isBusy)
         }
     }
 
@@ -194,7 +271,8 @@ struct LightTableView: View {
                                     .scaledToFit()
                                     .padding(4)
                             } else {
-                                ProgressView().tint(brass)
+                                Image(systemName: "photo")
+                                    .foregroundStyle(.white.opacity(0.45))
                             }
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -278,9 +356,7 @@ struct LightTableView: View {
             .buttonStyle(.plain)
 
             Button(role: .destructive) {
-                store.deleteFrames(ids: selectedIds)
-                selectedIds.removeAll()
-                isSelectionMode = false
+                confirmDeletion(ids: selectedIds, all: false)
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 15, weight: .bold))
@@ -289,6 +365,7 @@ struct LightTableView: View {
                     .background(Circle().fill(Color.red.opacity(0.85)))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("删除所选底片")
         }
         .padding(10)
         .background(
@@ -298,22 +375,49 @@ struct LightTableView: View {
         )
     }
 
+    private func confirmDeletion(ids: Set<UUID>, all: Bool) {
+        let available = ids.intersection(store.frames.map(\.id))
+        guard !available.isEmpty else { return }
+        deletion = DeletionRequest(ids: available, all: all)
+    }
+
+    private func deleteFrames(_ request: DeletionRequest) {
+        do {
+            try store.deleteFrames(ids: request.ids)
+        } catch LightTableStore.DeletionError.cleanupPending {
+            operationMessage = "底片已从灯箱移除。部分本地文件暂未清除，下次启动时会重试。"
+        } catch {
+            operationMessage = "无法删除底片。请稍后重试。"
+        }
+        selectedIds.formIntersection(store.frames.map(\.id))
+        if selectedIds.isEmpty { isSelectionMode = false }
+    }
+
     private func importSelectedPhotos(_ items: [PhotosPickerItem]) {
-        isImporting = true
+        guard !isBusy else { return }
+        let batch = Array(items.prefix(importLimit))
+        importProgress = ImportProgress(total: batch.count)
         var recipe = neutralImport ? DevelopRecipe() : activeRecipe
         if neutralImport {
             recipe.post.neutralBase = true
             recipe.post.originalAspect = true
         }
         Task {
-            for item in items {
+            var imported = 0
+            for (index, item) in batch.enumerated() {
                 let isRAW = item.supportedContentTypes.contains { $0.conforms(to: .rawImage) }
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    store.addFrame(data: data, isProRAW: isRAW, recipe: recipe)
+                let data = try? await item.loadTransferable(type: Data.self)
+                if let data, await store.importFrame(data: data, isProRAW: isRAW, recipe: recipe) != nil {
+                    imported += 1
                 }
+                importProgress?.completed = index + 1
             }
             pickerItems = []
-            isImporting = false
+            importProgress = nil
+            let failed = batch.count - imported
+            if failed > 0 {
+                operationMessage = "已导入 \(imported) 张底片，\(failed) 张导入失败。"
+            }
         }
     }
 
