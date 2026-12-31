@@ -1,5 +1,19 @@
+import argparse
 import math
+import pathlib
 from PIL import Image, ImageDraw, ImageFilter
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_OUT_PATH = REPO_ROOT / "App" / "Resources" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon.png"
+
+parser = argparse.ArgumentParser(description="Generate AgXLab 1024x1024 AppIcon.png.")
+parser.add_argument(
+    "--output",
+    type=pathlib.Path,
+    default=DEFAULT_OUT_PATH,
+    help=f"Output PNG path (default: {DEFAULT_OUT_PATH})",
+)
+args = parser.parse_args()
 
 S = 1024
 img = Image.new("RGB", (S, S), (12, 12, 15))
@@ -61,6 +75,6 @@ draw.ellipse((456, 456, 480, 480), fill=(110, 210, 245, 165))
 # Classic Leica-style crimson index dot at top-right corner
 draw.ellipse((782, 152, 858, 228), fill=(220, 52, 42, 255), outline=(255, 215, 200, 110), width=4)
 
-out_path = r"C:\Users\QIYUXUAN\orca\projects\IOS\AgXLab\App\Resources\Assets.xcassets\AppIcon.appiconset\AppIcon.png"
-img.save(out_path, "PNG")
-print("Generated AppIcon:", out_path)
+args.output.parent.mkdir(parents=True, exist_ok=True)
+img.save(args.output, "PNG")
+print("Generated AppIcon:", args.output)

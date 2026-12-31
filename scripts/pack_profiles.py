@@ -13,25 +13,18 @@ Upstream Open-Source Data Attribution (CC BY-SA 4.0 / GPL-3.0):
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
+import os
 import pathlib
 import re
 from typing import Any
 
 import numpy as np
 
-UPSTREAM_DIRS = [
-    pathlib.Path(
-        r"C:\Users\QIYUXUAN\AppData\Roaming\orca\agy-sessions\61d41a3c25a4e8ff1bf319f35d52122e"
-        r"\brain\c1060740-7421-4a1b-ac07-b6ebb5643aa4\scratch\silverphase\engine\resources\profiles"
-    ),
-    pathlib.Path(
-        r"C:\Users\QIYUXUAN\AppData\Roaming\orca\agy-sessions\61d41a3c25a4e8ff1bf319f35d52122e"
-        r"\brain\c1060740-7421-4a1b-ac07-b6ebb5643aa4\scratch\silverphase\engine\resources_product\profiles"
-    ),
-]
-OUT_PATH = pathlib.Path(r"C:\Users\QIYUXUAN\orca\projects\IOS\AgXLab\App\Resources\FilmPack.json")
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_OUT_PATH = REPO_ROOT / "App" / "Resources" / "FilmPack.json"
 
 # Skip 4 exact duplicate Fotufilm aliases where primary SpektraLab profiles already exist
 SKIP_DUPLICATES = {
@@ -309,11 +302,44 @@ def calibrate_neutral_enlarger(
     return [round(c_f, 4), round(m_f, 4), round(y_f, 4)], round(float(exp_shift), 5)
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Pack open-source spectral film and print paper profiles into FilmPack.json."
+    )
+    parser.add_argument(
+        "--upstream-dir",
+        action="append",
+        dest="upstream_dirs",
+        type=pathlib.Path,
+        help="Directory containing upstream profile JSON files (repeatable; falls back to AGXLAB_UPSTREAM_DIRS).",
+    )
+    parser.add_argument(
+        "--output",
+        type=pathlib.Path,
+        default=DEFAULT_OUT_PATH,
+        help=f"Output FilmPack.json path (default: {DEFAULT_OUT_PATH})",
+    )
+    args = parser.parse_args()
+    if not args.upstream_dirs:
+        env_dirs = os.environ.get("AGXLAB_UPSTREAM_DIRS", "").strip()
+        if env_dirs:
+            args.upstream_dirs = [pathlib.Path(p) for p in env_dirs.split(os.pathsep) if p.strip()]
+        else:
+            parser.error("Provide at least one --upstream-dir or set AGXLAB_UPSTREAM_DIRS.")
+    return args
+
+
 def main() -> None:
+    args = parse_args()
+    out_path: pathlib.Path = args.output
     file_map: dict[str, pathlib.Path] = {}
-    for d in UPSTREAM_DIRS:
+    for d in args.upstream_dirs:
+        if not d.is_dir():
+            raise SystemExit(f"Upstream profile directory not found: {d}")
         for p in sorted(d.glob("*.json")):
             file_map[p.stem] = p
+    if not file_map:
+        raise SystemExit("No upstream profile JSON files found.")
 
     cmf = cie1931_xyz(WL)
     d65 = illuminant_spd("D65", WL)
@@ -507,10 +533,10 @@ def main() -> None:
         "papers": list(papers.values()),
     }
 
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUT_PATH.write_text(json.dumps(pack, separators=(",", ":")), encoding="utf-8")
-    size_kb = OUT_PATH.stat().st_size / 1024.0
-    print(f"Wrote {OUT_PATH} ({size_kb:.1f} KB): {len(films)} films, {len(papers)} print papers")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(pack, separators=(",", ":")), encoding="utf-8")
+    size_kb = out_path.stat().st_size / 1024.0
+    print(f"Wrote {out_path} ({size_kb:.1f} KB): {len(films)} films, {len(papers)} print papers")
 
     # Physics self-check across classic + newly added upstream stocks
     paper_map = {p["id"]: p for p in pack["papers"]}

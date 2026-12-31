@@ -1,7 +1,16 @@
 .DS_Store
 *.xcodeproj/
+*.xcworkspace/
+xcuserdata/
 build/
 DerivedData/
 *.ipa
 *.xcuserstate
+*.p12
+*.mobileprovision
+*.cer
+*.key
+*.pem
+.env
+.env.*
 __pycache__/
