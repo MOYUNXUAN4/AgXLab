@@ -2,6 +2,43 @@
 
 **AgXLab** 是一款面向 iPhone 的简体中文原生 SwiftUI + Apple Metal 胶片相机与无损数字暗房。应用直接在 Apple Metal GPU 上执行 **41 波段（380–780 nm）真实银盐乳剂物理计算**——覆盖 H&D 特性曲线、光谱染料透射率、DIR 化学耦合剂、物理光学光晕、密度调制银盐颗粒、CMY 二向色放大机印相、感知色域平滑压缩与端侧轻量夜景残差降噪。拒绝 LUT 套壳，零第三方 SDK，永久免费开源。
 
+![AgXLab 35mm 接触印相单实拍冲印示例](docs/samples/contact_sheet.jpg)
+*▲ 由 AgXLab 原生 Apple Metal 41 波段物理引擎与 `ContactSheetRenderer` 直接冲印生成的 35mm 齿孔接触印相单（依次为 CineStill 800T · Fuji Velvia 50 · Fuji Reala Ace · Ilford HP5+ 400）*
+
+---
+
+## 真实软件直出样片（AgXLab Metal 引擎冲印）
+
+以下全部例图均将开源 **CC0 公有领域**实拍原图输入 AgXLab 原生 Swift + Apple Metal 41 波段引擎直接渲染输出，**零外部调色或第三方后期**，直观呈现物理光晕、H&D 高光滚落、胶卷染料色彩、银盐颗粒、七段石英日期与 35mm / 120 胶片黑边效果：
+
+### 四大典型场景：原图 vs AgXLab 冲印成片
+
+| 原图（匹配 3:2 裁切） | AgXLab 物理光谱冲印成片 |
+|---|---|
+| ![东京涩谷夜景原图](docs/samples/shibuya_original.jpg)<br>东京涩谷中心街夜景（CC0 原图） | ![CineStill 800T 冲印成片](docs/samples/shibuya_cinestill_800t.jpg)<br>**CineStill 800T** · 4650K · 物理红色光晕 + 35mm 齿孔黑边 + 七段石英日期 |
+| ![海岸日落原图](docs/samples/sunset_original.jpg)<br>海岸金色日落（CC0 原图） | ![Fuji Velvia 50 冲印成片](docs/samples/sunset_velvia_50.jpg)<br>**Fuji Velvia 50** · E-6 反转片 41 波段直出 · 高光肩部柔和滚落 + 石英日期 |
+| ![窗边咖啡馆原图](docs/samples/cafe_original.jpg)<br>窗边暖木咖啡馆（CC0 原图） | ![Fuji Reala Ace 冲印成片](docs/samples/cafe_reala_ace.jpg)<br>**Fuji Reala Ace** · 青绿负片过渡 + 120 中画幅细黑边 + 七段石英日期 |
+| ![阿姆斯特丹街景原图](docs/samples/street_original.jpg)<br>阿姆斯特丹阳光街景（CC0 原图） | ![Ilford HP5+ 400 冲印成片](docs/samples/street_hp5_400.jpg)<br>**Ilford HP5+ 400** · 黑白银盐颗粒与硬调反差 + 35mm 齿孔黑边 + 石英日期 |
+
+### 同一场景切换不同物理胶卷（阿姆斯特丹街景四卷横评）
+
+| Kodak Portra 400（柔和自然） | Kodak Gold 200（午后暖黄） | Fuji Eterna 250D（低反差电影青调） | Ilford HP5+ 400（经典黑白颗粒） |
+|---|---|---|---|
+| ![Kodak Portra 400](docs/samples/street_portra_400.jpg) | ![Kodak Gold 200](docs/samples/street_gold_200.jpg) | ![Fuji Eterna 250D](docs/samples/street_eterna_250d.jpg) | ![Ilford HP5+ 400](docs/samples/street_hp5_clean.jpg) |
+
+<details>
+<summary>样片渲染说明与 CC0 原图来源（点击展开）</summary>
+
+全部样片均通过 AgXLab 仓库源码在 macOS Xcode 27 / iOS 模拟器中调用 `FilmEngine.shared.develop` 与 `ContactSheetRenderer` 原生 Metal 管线直接输出。原始底图均采用 **Wikimedia Commons CC0 1.0 公有领域**摄影作品：
+- 东京涩谷夜景：[File:Shibuya night unsplash.jpg](https://commons.wikimedia.org/wiki/File%3AShibuya%20night%20unsplash.jpg)（Andre Benz，CC0）
+- 海岸金色日落：[File:Gunnamatta Sunset (Unsplash).jpg](https://commons.wikimedia.org/wiki/File%3AGunnamatta%20Sunset%20%28Unsplash%29.jpg)（Arnaud Mesureur，CC0）
+- 窗边暖木咖啡馆：[File:Coffee shop (Unsplash).jpg](https://commons.wikimedia.org/wiki/File%3ACoffee%20shop%20%28Unsplash%29.jpg)（Cater Yang，CC0）
+- 阿姆斯特丹阳光街景：[File:Streetview Amsterdam in sunlight and shadows - free photo, Fons Heijnsbroek.jpg](https://commons.wikimedia.org/wiki/File%3AStreetview%20Amsterdam%20in%20sunlight%20and%20shadows%20-%20free%20photo%2C%20Fons%20Heijnsbroek.jpg)（Fons Heijnsbroek，CC0）
+
+</details>
+
+---
+
 | 维度 | AgXLab 现状 |
 |---|---|
 | 极简原生体积 | v1.5.0 未签名 IPA 实测 **1.77 MB**（解压 **6.85 MB**）；v1.6.0 仅新增轻量卷筒 UI 与约 12 KB 夜景权重 |
@@ -303,6 +340,7 @@ python3 scripts/train_night.py
 - `App/Engine/`：41 波段 Metal 计算管线与分块渲染（`FilmPipeline.metal` / `FilmEngine.swift`）、端侧夜景模型（`NightModel.h` / `NightWeights.h`）、七段石英日期与分页接触印相单
 - `App/Models/`：配方模型、73+9 光谱数据加载、中文指南、12 套内置配方与灯箱存储管理
 - `App/Resources/`：预编译光谱数据包 `FilmPack.json` 与 `Assets.xcassets`
+- `docs/samples/`：由 AgXLab Metal 引擎直出的 README 胶片对比样片与 35mm 接触印相单（原图均为 CC0）
 - `Tests/`：`AgXLabTests.swift` 与 `WorkflowTests.swift`（共 20 项单元测试）
 - `scripts/`：光谱打包 `pack_profiles.py`、图标生成 `make_icon.py` 与夜景模型训练 `train_night.py`
 
