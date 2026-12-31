@@ -240,11 +240,15 @@ final class CameraController: NSObject, ObservableObject {
         // Use a sensor-relative portrait angle, independent of gravity, for the fixed portrait UI.
         let coordinator = AVCaptureDevice.RotationCoordinator(device:device,previewLayer:nil)
         let requested: CGFloat
+        #if AGX_LEGACY_SDK
+        requested = -1
+        #else
         if #available(iOS 27.0, *) {
             requested = coordinator.videoRotationAngleRelative(toDeviceOrientation:.portrait)
         } else {
             requested = -1
         }
+        #endif
         for output in [videoOutput as AVCaptureOutput, photoOutput as AVCaptureOutput] {
             guard let conn = output.connection(with:.video) else { continue }
             if requested >= 0 && conn.isVideoRotationAngleSupported(requested) {
@@ -353,23 +357,29 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     private static func apertureLimits(_ device: AVCaptureDevice) -> ClosedRange<Float>? {
+        #if AGX_LEGACY_SDK
+        return nil
+        #else
         guard #available(iOS 27.0, *) else { return nil }
         let fmt = device.activeFormat
         let low = fmt.minLensAperture, high = fmt.maxLensAperture
         guard low.isFinite, high.isFinite, low > 0, high > low else { return nil }
         return low...high
+        #endif
     }
 
     // The caller holds the device configuration lock.
     private static func setExposure(_ device:AVCaptureDevice, _ aperture:Float, _ duration:CMTime, _ iso:Float) -> Bool {
         guard device.isExposureModeSupported(.custom) else { return false }
+        #if !AGX_LEGACY_SDK
         if #available(iOS 27.0, *), let range = apertureLimits(device) {
             let f = min(range.upperBound,max(range.lowerBound,aperture))
             guard device.activeFormat.supportsExposureModeCustom(lensAperture:f,duration:duration,iso:iso) else { return false }
             device.setExposureModeCustom(lensAperture:f,duration:duration,iso:iso,completionHandler:nil)
-        } else {
-            device.setExposureModeCustom(duration:duration,iso:iso,completionHandler:nil)
+            return true
         }
+        #endif
+        device.setExposureModeCustom(duration:duration,iso:iso,completionHandler:nil)
         return true
     }
 

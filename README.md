@@ -1,6 +1,6 @@
 # AgXLab — 开源 iOS 物理光谱胶片相机与数字暗房（v1.6.0）
 
-**AgXLab** 是一款面向 iPhone 的简体中文原生 SwiftUI + Apple Metal 胶片相机与无损数字暗房。应用直接在 Apple Metal GPU 上执行 **41 波段（380–780 nm）真实银盐乳剂物理计算**——覆盖 H&D 特性曲线、光谱染料透射率、DIR 化学耦合剂、物理光学光晕、密度调制银盐颗粒、CMY 二向色放大机印相与 CAM16 感知色域压缩，拒绝 LUT 套壳，永久免费开源。
+**AgXLab** 是一款面向 iPhone 的简体中文原生 SwiftUI + Apple Metal 胶片相机与无损数字暗房。应用直接在 Apple Metal GPU 上执行 **41 波段（380–780 nm）真实银盐乳剂物理计算**——覆盖 H&D 特性曲线、光谱染料透射率、DIR 化学耦合剂、物理光学光晕、密度调制银盐颗粒、CMY 二向色放大机印相与 感知色域压缩，拒绝 LUT 套壳，永久免费开源。
 
 ## v1.6.0 使用指南
 
@@ -50,7 +50,7 @@
 brew install xcodegen
 xcodegen generate
 
-# 在 iOS 模拟器上运行全部 15 项单元测试
+# 在 iOS 模拟器上运行全部 单元测试
 xcodebuild test \
   -project AgXLab.xcodeproj \
   -scheme AgXLab \
@@ -75,7 +75,7 @@ python3 scripts/make_icon.py
 - `App/Engine/`：41 波段 Metal 计算管线（`FilmPipeline.metal` / `FilmEngine.swift`）、七段石英日期与接触印相单渲染
 - `App/Models/`：配方模型、73+9 光谱数据加载、中文指南与 12 套内置配方
 - `App/Resources/`：预编译光谱数据包 `FilmPack.json` 与 `Assets.xcassets`
-- `Tests/`：`AgXLabTests.swift`（15 项单元测试）
+- `Tests/`：`AgXLabTests.swift` 和 `WorkflowTests.swift`
 - `scripts/`：光谱打包脚本 `pack_profiles.py` 与图标生成脚本 `make_icon.py`
 
 ## 开源许可与数据来源

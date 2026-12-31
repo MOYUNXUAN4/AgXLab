@@ -65,13 +65,13 @@ private struct LabInfoView: View {
         NavigationStack {
             List {
                 Section("物理光谱模拟引擎") {
-                    LabeledContent("版本", value: "v1.5.0（手动摄影与配方指南）")
+                    LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版")
                     LabeledContent("可见光采样网格", value: "41 波段 · 380–780 nm")
                     LabeledContent("输入精度", value: "16-bit 线性浮点 ProRAW (.rgba16Float)")
                     LabeledContent("内置胶卷乳剂", value: "\(FilmPack.shared.films.count) 款真实胶片")
                     LabeledContent("内置暗房相纸", value: "\(FilmPack.shared.papers.count) 款物理相纸")
                     LabeledContent("物理画幅标定", value: "半格 18mm / 135 / 120 / 4×5")
-                    LabeledContent("色域保护", value: "CAM16 感知色域平滑压缩")
+                    LabeledContent("色域保护", value: "感知色域平滑压缩")
                     LabeledContent("GPU 计算后端", value: FilmEngine.shared.device?.name ?? "CPU 回退")
                     LabeledContent("核心物理管线", value: "光晕 → H&D → DIR → 银盐颗粒 → 放大机 → 色域压缩")
                 }

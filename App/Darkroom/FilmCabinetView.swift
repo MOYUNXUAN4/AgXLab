@@ -24,7 +24,7 @@ struct FilmQuickShelf: View {
                         .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     Button(action: openCabinet) {
-                        Label("胶卷库 \(FilmPack.shared.films.count)", systemImage: "chevron.up")
+                        Label("胶片柜 \(FilmPack.shared.films.count)", systemImage: "chevron.up")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(cabinetGold)
                             .padding(.horizontal, 9)
@@ -32,7 +32,7 @@ struct FilmQuickShelf: View {
                             .background(.white.opacity(0.07), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHint("打开完整胶卷库")
+                    .accessibilityHint("打开完整胶片柜")
                 }
                 HStack(alignment: .top, spacing: 8) {
                     Text(neutral ? "保留原始色彩。选一卷胶片即可重新启用冲印效果。" : stock.guideText)
@@ -135,7 +135,7 @@ struct FilmCabinetView: View {
         let terms = query.split(whereSeparator: \.isWhitespace)
         return FilmPack.shared.films.filter { stock in
             guard category == nil || stock.stockCategory == category else { return false }
-            let searchText = "\(stock.name) \(stock.shortCode) ISO \(stock.iso) \(stock.processTag) \(stock.stockCategory.displayName) \(stock.id)"
+            let searchText = "\(stock.name) \(stock.shortCode) ISO \(stock.iso) \(stock.processTag) \(stock.stockCategory.displayName) \(stock.guideText) \(stock.id)"
             return terms.allSatisfy { searchText.localizedStandardContains(String($0)) }
         }
     }
@@ -186,7 +186,7 @@ struct FilmCabinetView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text("胶卷库")
+                Text("胶片柜")
                     .font(.system(.largeTitle, design: .serif, weight: .semibold))
                     .foregroundStyle(cabinetInk)
                     .accessibilityAddTraits(.isHeader)
@@ -203,7 +203,7 @@ struct FilmCabinetView: View {
                     .background(.white.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("关闭胶卷库")
+            .accessibilityLabel("关闭胶片柜")
         }
         .padding(.horizontal, 18)
         .padding(.top, 8)
@@ -214,7 +214,7 @@ struct FilmCabinetView: View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(cabinetGold)
-            TextField("搜索胶卷、品牌或 ISO", text: $query)
+            TextField("搜索胶卷、场景、色调或 ISO", text: $query)
                 .foregroundStyle(cabinetInk)
                 .focused($searching)
                 .autocorrectionDisabled()

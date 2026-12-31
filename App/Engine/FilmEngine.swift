@@ -133,6 +133,27 @@ final class FilmEngine {
     private var filmBufCache: [String: FilmBuffers] = [:]
     private var paperBufCache: [String: PaperBuffers] = [:]
     private let lock = NSLock()
+    private var lastEnlarger: (cmy: SIMD3<Float>, buffer: MTLBuffer)?
+
+    // Neither the lamp nor its filters depend on scene pixels. Reuse the immutable
+    // buffer until CMY changes, including across live frames and tile passes.
+    private func lampBuffer(_ cmy: SIMD3<Float>, device: MTLDevice) -> MTLBuffer? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let lastEnlarger, lastEnlarger.cmy == cmy { return lastEnlarger.buffer }
+        let pack = FilmPack.shared
+        var filtered = [Float](repeating: 0, count: 41)
+        for w in 0..<41 {
+            let d = cmy.x * pack.dichroicCMY[w * 3]
+                  + cmy.y * pack.dichroicCMY[w * 3 + 1]
+                  + cmy.z * pack.dichroicCMY[w * 3 + 2]
+            filtered[w] = pack.enlargerSPD[w] * pow(10.0, -d)
+        }
+        guard let buffer = device.makeBuffer(bytes: filtered, length: filtered.count * MemoryLayout<Float>.stride,
+                                             options: .storageModeShared) else { return nil }
+        lastEnlarger = (cmy, buffer)
+        return buffer
+    }
 
     private struct ScratchTextures {
         let exposure: MTLTexture?
@@ -403,7 +424,7 @@ final class FilmEngine {
         maxDimension: Int? = nil,
         applyCrop: Bool = true
     ) -> UIImage? {
-        if let decoded = loadSourceTexture(url: url, maxDimension: maxDimension, includeOriginalPreview: maxDimension != nil) {
+        if let decoded = loadSourceTexture(url: url, maxDimension: maxDimension, includeOriginalPreview: false) {
             return developTexture(decoded, recipe: recipe, maxDimension: maxDimension, applyCrop: applyCrop)
         }
         guard let cg = loadSourceCGImage(url: url, maxDimension: maxDimension) else { return nil }
@@ -477,18 +498,7 @@ final class FilmEngine {
         let totalC = max(0, cal.cmy[0] + recipe.enlargerCyan)
         let totalM = max(0, cal.cmy[1] + recipe.enlargerMagenta)
         let totalY = max(0, cal.cmy[2] + recipe.enlargerYellow)
-        var filteredSPD = [Float](repeating: 0, count: 41)
-        for w in 0..<41 {
-            let d = totalC * pack.dichroicCMY[w * 3 + 0]
-                  + totalM * pack.dichroicCMY[w * 3 + 1]
-                  + totalY * pack.dichroicCMY[w * 3 + 2]
-            filteredSPD[w] = pack.enlargerSPD[w] * pow(10.0, -d)
-        }
-        guard let enlargerBuf = device.makeBuffer(
-            bytes: filteredSPD,
-            length: filteredSPD.count * MemoryLayout<Float>.stride,
-            options: .storageModeShared
-        ) else { return false }
+        guard let enlargerBuf = lampBuffer(SIMD3(totalC, totalM, totalY), device: device) else { return false }
 
         let wb = Self.whiteBalanceGains(kelvin: recipe.temperatureK, tint: recipe.tint)
         let crop = applyCrop && !recipe.post.originalAspect

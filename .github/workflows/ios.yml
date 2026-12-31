@@ -6,10 +6,17 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      compatibility:
+        description: Test on Xcode 26 without iOS 27 camera APIs
+        type: boolean
+        default: false
 
 jobs:
   build-and-test:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.compatibility && 'macos-26' || 'xcode-27' }}
+    env:
+      EXTRA_FLAGS: ${{ inputs.compatibility && '-DAGX_LEGACY_SDK' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,6 +34,7 @@ jobs:
           echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
           xcodebuild test -derivedDataPath build/TestData \
             -project AgXLab.xcodeproj \
+            OTHER_SWIFT_FLAGS="\$(inherited) $EXTRA_FLAGS" \
             -scheme AgXLab \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             CODE_SIGNING_ALLOWED=NO
@@ -35,6 +43,7 @@ jobs:
         run: |
           xcodebuild build \
             -project AgXLab.xcodeproj \
+            OTHER_SWIFT_FLAGS="\$(inherited) $EXTRA_FLAGS" \
             -scheme AgXLab \
             -configuration Release \
             -sdk iphoneos \
