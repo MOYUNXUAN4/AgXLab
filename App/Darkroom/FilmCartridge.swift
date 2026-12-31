@@ -1,201 +1,163 @@
-import SwiftUI
+﻿import SwiftUI
+import PhotosUI
+import ImageIO
 
-/// A lit 35mm cassette built from its shell, printed wrap and recessed spool.
-struct FilmCartridge: View {
-    let stock: FilmStock
-    var width: CGFloat = 54
+struct StockPhoto: Decodable {
+    let file: String
+    let author: String
+    let source: String
+    let license: String
+    let licenseURL: String
+    let title: String
+    let crop: [CGFloat]?
 
-    private var artwork: FilmCartridgeArtwork { .init(stock: stock) }
+    static let all: [String: StockPhoto] = {
+        guard let url = Bundle.main.url(forResource: "StockPhotos", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let photos = try? JSONDecoder().decode([String: StockPhoto].self, from: data) else { return [:] }
+        return photos
+    }()
 
-    var body: some View {
-        let unit = width / 54
-        let metal = LinearGradient(stops: [
-            .init(color: Color(white: 0.18), location: 0),
-            .init(color: Color(white: 0.72), location: 0.16),
-            .init(color: Color(white: 0.34), location: 0.45),
-            .init(color: Color(white: 0.54), location: 0.71),
-            .init(color: Color(white: 0.12), location: 1)
-        ], startPoint: .leading, endPoint: .trailing)
+    var url: URL? { Bundle.main.url(forResource: file, withExtension: nil) }
+}
 
-        ZStack(alignment: .top) {
-            Capsule().fill(.black.opacity(0.9))
-                .frame(width: width * 1.12, height: 8 * unit)
-                .blur(radius: 4 * unit)
-                .offset(y: 71 * unit)
+final class StockPhotoLibrary: ObservableObject {
+    static let shared = StockPhotoLibrary()
+    private let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("StockPhotos", isDirectory: true)
+    @Published private(set) var custom = Set<String>()
+    private let cache = NSCache<NSString, UIImage>()
 
-            RoundedRectangle(cornerRadius: 2 * unit)
-                .fill(metal)
-                .overlay(alignment: .top) {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(.black.opacity(0.76))
-                        .frame(width: 9 * unit, height: 2 * unit)
-                        .padding(.top, unit)
-                }
-                .frame(width: 14 * unit, height: 10 * unit)
-                .offset(x: -3 * unit)
-
-            RoundedRectangle(cornerRadius: 3 * unit)
-                .fill(.black)
-                .overlay(alignment: .trailing) {
-                    Rectangle().fill(metal)
-                        .frame(width: 2 * unit)
-                        .padding(.vertical, 3 * unit)
-                }
-                .frame(width: 8 * unit, height: 55 * unit)
-                .offset(x: 25 * unit, y: 13 * unit)
-
-            VStack(spacing: 0) {
-                rim(metal, height: 6 * unit)
-                printedWrap(unit: unit)
-                    .frame(height: 55 * unit)
-                rim(metal, height: 5 * unit)
-            }
-            .frame(width: width)
-            .clipShape(RoundedRectangle(cornerRadius: 5 * unit))
-            .overlay {
-                RoundedRectangle(cornerRadius: 5 * unit)
-                    .strokeBorder(.black.opacity(0.54), lineWidth: max(0.5, unit))
-            }
-            .offset(y: 7 * unit)
-        }
-        .frame(width: width + 9 * unit, height: 77 * unit)
-        .accessibilityHidden(true)
+    private init() {
+        cache.countLimit = 32
+        cache.totalCostLimit = 10 * 1024 * 1024
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        custom = Set(files.filter { $0.pathExtension == "jpg" }.map { $0.deletingPathExtension().lastPathComponent })
     }
 
-    private func rim(_ metal: LinearGradient, height: CGFloat) -> some View {
-        Rectangle()
-            .fill(metal)
-            .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.24)).frame(height: 0.6) }
-            .overlay(alignment: .bottom) { Rectangle().fill(.black.opacity(0.72)).frame(height: 1) }
-            .frame(height: height)
+    private func local(_ id: String) -> URL { directory.appendingPathComponent(id + ".jpg") }
+    func hasPhoto(_ id: String) -> Bool { custom.contains(id) || StockPhoto.all[id] != nil }
+
+    static func thumbnail(_ source: CGImageSource, size: Int) -> CGImage? {
+        CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: size
+        ] as CFDictionary)
     }
 
-    private func printedWrap(unit: CGFloat) -> some View {
-        ZStack(alignment: .leading) {
-            artwork.base
-            VStack(spacing: 0) {
-                artwork.band.frame(height: 12 * unit)
-                artwork.stripe.frame(height: 2 * unit)
-                Spacer(minLength: 0)
-                artwork.stripe.frame(height: 3 * unit)
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                Text(artwork.maker)
-                    .font(.system(size: 5.2 * unit, weight: .black, design: .monospaced))
-                    .foregroundStyle(artwork.bandInk)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .frame(height: 12 * unit, alignment: .center)
-                Spacer(minLength: 0)
-                Text(artwork.title)
-                    .font(.system(size: 8.8 * unit, weight: .black, design: .rounded))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.55)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 2 * unit) {
-                    Text("\(stock.iso)")
-                        .font(.system(size: 7.8 * unit, weight: .black, design: .monospaced))
-                    Spacer(minLength: 0)
-                    Text("135")
-                        .font(.system(size: 4.6 * unit, weight: .bold, design: .monospaced))
-                        .opacity(0.76)
-                }
-                .padding(.bottom, 5 * unit)
-            }
-            .foregroundStyle(artwork.ink)
-            .padding(.leading, 6 * unit)
-            .padding(.trailing, 7 * unit)
-
-            Rectangle().fill(LinearGradient(stops: [
-                .init(color: .black.opacity(0.55), location: 0),
-                .init(color: .clear, location: 0.17),
-                .init(color: .white.opacity(0.24), location: 0.32),
-                .init(color: .clear, location: 0.51),
-                .init(color: .black.opacity(0.18), location: 0.75),
-                .init(color: .black.opacity(0.62), location: 1)
-            ], startPoint: .leading, endPoint: .trailing))
+    func image(_ id: String, large: Bool = false) -> UIImage? {
+        let key = id as NSString
+        if !large, let cached = cache.object(forKey: key) { return cached }
+        let bundled = StockPhoto.all[id]
+        let personal = custom.contains(id)
+        guard let url = personal ? local(id) : bundled?.url,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              var cg = Self.thumbnail(source, size: large ? 960 : 350) else { return nil }
+        if !personal, let c = bundled?.crop, c.count == 4 {
+            let w = CGFloat(cg.width), h = CGFloat(cg.height)
+            let rect = CGRect(x: c[0]*w, y: c[1]*h, width: c[2]*w, height: c[3]*h)
+            if let cropped = cg.cropping(to: rect.integral) { cg = cropped }
         }
+        let photo = UIImage(cgImage: cg)
+        if !large { cache.setObject(photo, forKey: key, cost: cg.bytesPerRow * cg.height) }
+        return photo
+    }
+
+    @MainActor func save(_ item: PhotosPickerItem, id: String) async throws {
+        guard let data = try await item.loadTransferable(type: Data.self) else { throw CocoaError(.fileReadCorruptFile) }
+        let jpeg = try await Task.detached(priority: .userInitiated) {
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+                  let img = StockPhotoLibrary.thumbnail(src, size: 960),
+                  let encoded = UIImage(cgImage: img).jpegData(compressionQuality: 0.9)
+            else { throw CocoaError(.fileReadCorruptFile) }
+            return encoded
+        }.value
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try jpeg.write(to: local(id), options: .atomic)
+        cache.removeObject(forKey: id as NSString)
+        custom.insert(id)
+    }
+
+    func restore(_ id: String) throws {
+        try FileManager.default.removeItem(at: local(id))
+        cache.removeObject(forKey: id as NSString)
+        custom.remove(id)
     }
 }
 
-private struct FilmCartridgeArtwork {
+struct FilmCartridge: View {
     let stock: FilmStock
+    var width: CGFloat
+    @ObservedObject private var library = StockPhotoLibrary.shared
 
-    private var family: String { stock.id.split(separator: "_").first.map(String.init) ?? "" }
-
-    var maker: String {
-        switch family {
-        case "kodak": "KODAK"
-        case "fujifilm": "FUJIFILM"
-        case "cinestill": "CINESTILL"
-        case "ilford": "ILFORD"
-        case "harman": "HARMAN"
-        case "agfa": "AGFA"
-        case "konica": "KONICA"
-        case "lomography": "LOMOGRAPHY"
-        default: "FOTUFILM"
-        }
-    }
-
-    var title: String {
-        let code = stock.shortCode
-        let isoSuffix = " \(stock.iso)"
-        return code.hasSuffix(isoSuffix) ? String(code.dropLast(isoSuffix.count)) : code
-    }
-
-    var base: Color {
-        switch (family, stock.stockCategory) {
-        case ("kodak", .bw): Color(hex: "#D2CEBF")
-        case ("kodak", .cinema): Color(hex: "#E3A734")
-        case ("kodak", .slide): Color(hex: "#E3B95B")
-        case ("fujifilm", .colorNeg), ("fujifilm", .bw): Color(hex: "#D4DCC9")
-        case ("fujifilm", .cinema): Color(hex: "#1A4140")
-        case ("fujifilm", .slide): stock.accentColor
-        case ("ilford", _): Color(hex: "#D3D2CA")
-        case ("cinestill", _): stock.iso == 800 ? Color(hex: "#214565") : Color(hex: "#E9BE5F")
-        case ("harman", _): Color(hex: "#D15F46")
-        case ("agfa", _): Color(hex: "#D8CFBA")
-        default: stock.accentColor
-        }
-    }
-
-    var band: Color {
-        switch family {
-        case "kodak": Color(hex: "#A41624")
-        case "fujifilm": Color(hex: "#116046")
-        case "ilford": Color(hex: "#242729")
-        case "cinestill": Color(hex: "#A5242A")
-        case "agfa": Color(hex: "#9E2037")
-        default: Color(hex: "#202022")
-        }
-    }
-
-    var stripe: Color {
-        let id = stock.id
-        if id.contains("portra") {
-            if id.contains("push") { return Color(hex: id.hasSuffix("2") ? "#6E2C48" : "#98494A") }
-            switch stock.iso {
-            case 160: return Color(hex: "#4374A0")
-            case 800: return Color(hex: "#AA4A31")
-            default: return Color(hex: id.contains("400nc") ? "#618774" : id.contains("400vc") ? "#91334E" : "#B46C37")
+    var body: some View {
+        Group {
+            if let photo = library.image(stock.id) {
+                Image(uiImage: photo).resizable().scaledToFill()
+            } else {
+                VStack(spacing: 4) {
+                    Text("ISO \(stock.iso)").font(.system(size: 10, weight: .bold, design: .monospaced))
+                    Text("暂无实拍").font(.system(size: 9))
+                }
+                .foregroundStyle(.secondary)
             }
         }
-        if id.contains("ultramax") { return Color(hex: "#244E9C") }
-        if id.contains("velvia") { return Color(hex: "#60265C") }
-        if id.contains("hp5") { return Color(hex: "#4D775F") }
-        if id.contains("fp4") { return Color(hex: "#4290AB") }
-        if id.contains("delta") { return Color(hex: "#A05255") }
-        if stock.stockCategory == .cinema && stock.shortCode.hasSuffix("T") { return Color(hex: "#518CD0") }
-        if id.contains("vivid") { return Color(hex: "#C56C45") }
-        return stock.accentColor
+        .frame(width: width, height: width)
+        .background(Color(white: 0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .accessibilityHidden(true)
     }
+}
 
-    var ink: Color {
-        if (family == "cinestill" && stock.iso == 800) || (family == "fujifilm" && stock.stockCategory == .cinema) {
-            return Color(hex: "#FFF6E0")
-        }
-        return Color(hex: "#201918")
+struct StockPhotoDetail: View {
+    let stock: FilmStock
+    @ObservedObject private var library = StockPhotoLibrary.shared
+    @State private var item: PhotosPickerItem?
+    @State private var error = false
+    @State private var busy = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    if let photo = library.image(stock.id, large: true) {
+                        Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 380)
+                    } else {
+                        Text("暂未收录这款胶卷的实物照片。").padding(.vertical, 32)
+                    }
+                    if library.custom.contains(stock.id) {
+                        Text("我的实拍 · 仅保存在本机")
+                        Button("移除自选封面", role: .destructive) {
+                            do { try library.restore(stock.id) } catch { self.error = true }
+                        }
+                    } else if let entry = StockPhoto.all[stock.id] {
+                        Text(entry.title).font(.caption)
+                        Text("摄影  \(entry.author)").font(.subheadline)
+                        if let url = URL(string: entry.source), let license = URL(string: entry.licenseURL) {
+                            HStack { Link("来源", destination: url); Link(entry.license, destination: license) }
+                        }
+                        Text("缩略图可能只展示原照局部，沿用原图许可。").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    PhotosPicker(selection: $item, matching: .images) {
+                        Label("从相册选实物照", systemImage: "photo.on.rectangle")
+                    }.buttonStyle(.borderedProminent).disabled(busy)
+                    Text("只更改这款胶卷在本机的封面，不影响冲洗效果。").font(.caption).foregroundStyle(.secondary)
+                }.padding()
+            }
+            .navigationTitle(stock.name).navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { dismiss() } }
+            .onChange(of: item) { _, selection in
+                guard let selection else { return }
+                busy = true
+                Task {
+                    defer { item = nil; busy = false }
+                    do { try await library.save(selection, id: stock.id) }
+                    catch { self.error = true }
+                }
+            }
+            .alert("无法更新封面", isPresented: $error) { Button("好") {} }
+        }.preferredColorScheme(.dark)
     }
-
-    var bandInk: Color { Color(hex: "#FFF6E0") }
 }

@@ -53,7 +53,7 @@ struct FilmQuickShelf: View {
                             let selected = !neutral && item.id == stock.id
                             Button { select(item) } label: {
                                 VStack(spacing: 3) {
-                                    FilmCartridge(stock: item, width: 43)
+                                    FilmCartridge(stock: item, width: 65)
                                     Text(item.shortCode)
                                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                                         .lineLimit(1)
@@ -122,6 +122,9 @@ struct FilmCabinetView: View {
     @State private var query = ""
     @State private var category: FilmStock.Category?
     @State private var selected: FilmStock?
+    @State private var photoDetail: FilmStock?
+    @State private var photosOnly = false
+    @ObservedObject private var photos = StockPhotoLibrary.shared
 
     init(recipe: DevelopRecipe, source: Binding<DecodedSourceTexture?>, previews: FilmCabinetPreviews, apply: @escaping (FilmStock) -> Void) {
         self.recipe = recipe
@@ -133,7 +136,10 @@ struct FilmCabinetView: View {
 
     private var results: [FilmStock] {
         let terms = query.split(whereSeparator: \.isWhitespace)
-        return FilmPack.shared.films.filter { stock in
+        let stocks = FilmPack.shared.films
+        let photographed = stocks.filter { photos.hasPhoto($0.id) }
+        let ordered = photosOnly ? photographed : photographed + stocks.filter { !photos.hasPhoto($0.id) }
+        return ordered.filter { stock in
             guard category == nil || stock.stockCategory == category else { return false }
             let searchText = "\(stock.name) \(stock.shortCode) ISO \(stock.iso) \(stock.processTag) \(stock.stockCategory.displayName) \(stock.guideText) \(stock.id)"
             return terms.allSatisfy { searchText.localizedStandardContains(String($0)) }
@@ -181,6 +187,7 @@ struct FilmCabinetView: View {
         }
         .background(cabinetWall.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .sheet(item: $photoDetail) { stock in StockPhotoDetail(stock: stock) }
     }
 
     private var header: some View {
@@ -241,6 +248,15 @@ struct FilmCabinetView: View {
     private var filters: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
+                Button {
+                    photosOnly.toggle()
+                } label: {
+                    Label("只看实拍", systemImage: photosOnly ? "checkmark.circle.fill" : "camera")
+                        .font(.caption.bold())
+                        .foregroundStyle(photosOnly ? cabinetWall : cabinetGold)
+                        .padding(.horizontal, 10).frame(height: 34)
+                        .background(photosOnly ? cabinetGold : Color.white.opacity(0.07), in: Capsule())
+                }
                 filter("全部", category: nil)
                 ForEach(FilmStock.Category.allCases, id: \.self) { item in
                     filter(item.displayName, category: item)
@@ -285,6 +301,14 @@ struct FilmCabinetView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let selected {
+                Button { photoDetail = selected } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: photos.hasPhoto(selected.id) ? "photo" : "camera.badge.plus")
+                        Text(photos.hasPhoto(selected.id) ? "看实物" : "补实拍").font(.caption2)
+                    }.frame(minWidth: 44, minHeight: 44).foregroundStyle(cabinetGold)
+                }
+            }
             Button {
                 guard let selected else { return }
                 apply(selected)
@@ -319,22 +343,24 @@ private struct FilmCabinetCard: View {
     let previews: FilmCabinetPreviews
 
     @State private var sample: UIImage?
+    @ObservedObject private var library = StockPhotoLibrary.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .bottomLeading) {
-                FilmShelfBacking(ledge: 0.90)
-                GeometryReader { geometry in
+                HStack(spacing: 3) {
+                    if library.hasPhoto(stock.id) {
+                        FilmCartridge(stock: stock, width: 85)
+                    }
                     contactPrint
-                        .frame(width: geometry.size.width * 0.61, height: 61)
-                        .rotationEffect(.degrees(5))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                        .padding(.trailing, 10)
-                        .padding(.bottom, 14)
+                        .overlay(alignment: .bottomTrailing) {
+                            Text("试片").font(.system(size: 9, weight: .medium))
+                                .padding(3).background(.black.opacity(0.66)).foregroundStyle(.white)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
-                FilmCartridge(stock: stock, width: 53)
-                    .padding(.leading, 9)
-                    .padding(.bottom, 7)
+                .frame(height: 85)
+                .padding(7)
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 16, weight: .semibold))
@@ -357,7 +383,7 @@ private struct FilmCabinetCard: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) {
                     tag("ISO \(stock.iso)")
-                    tag(stock.processTag)
+                    tag(library.hasPhoto(stock.id) ? stock.processTag : "暂无实拍")
                 }
                 Text("ISO \(stock.iso) · \(stock.processTag)")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
@@ -399,8 +425,7 @@ private struct FilmCabinetCard: View {
             }
             .clipped()
         }
-        .padding(3)
-        .background(Color(hex: "#C2B59E"))
+
         .shadow(color: .black.opacity(0.75), radius: 3, x: 1, y: 3)
         .accessibilityHidden(true)
     }

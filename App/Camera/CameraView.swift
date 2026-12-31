@@ -835,7 +835,7 @@ struct FilmStockSheet: View {
                                                 dismiss()
                                             } label: {
                                                 HStack(spacing: 10) {
-                                                    FilmCartridge(stock: stock, width: 36)
+                                                    FilmCartridge(stock: stock, width: 52)
 
                                                     VStack(alignment: .leading, spacing: 3) {
                                                         Text(stock.shortCode)

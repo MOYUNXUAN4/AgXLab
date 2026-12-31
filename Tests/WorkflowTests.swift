@@ -1,8 +1,22 @@
-﻿import XCTest
+import XCTest
 import UIKit
 @testable import AgXLab
 
 final class WorkflowTests: XCTestCase {
+    func testBundledProductPhotographs() throws {
+        let photos = StockPhoto.all
+        XCTAssertGreaterThanOrEqual(photos.count, 33)
+        let known = Set(FilmPack.shared.films.map(\.id))
+        for (id, photo) in photos {
+            XCTAssertTrue(known.contains(id))
+            XCTAssertFalse(photo.author.isEmpty)
+            XCTAssertNotNil(URL(string: photo.licenseURL))
+            XCTAssertNotNil(URL(string: photo.source))
+            let url = try XCTUnwrap(photo.url, id)
+            XCTAssertNotNil(UIImage(contentsOfFile: url.path), id)
+        }
+    }
+
     @MainActor
     func testDeleteSelectedPreservesRemainingFilesAndManifest() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
