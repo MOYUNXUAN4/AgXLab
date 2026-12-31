@@ -3,7 +3,7 @@ import XCTest
 
 final class AgXLabTests: XCTestCase {
 
-    func testFilmPackLoadsAll34Profiles() {
+    func testFilmPackLoadsAll82UpstreamProfiles() {
         let pack = FilmPack.shared
         XCTAssertEqual(pack.wavelengths.count, 41)
         XCTAssertEqual(pack.enlargerSPD.count, 41)
@@ -11,7 +11,7 @@ final class AgXLabTests: XCTestCase {
         XCTAssertEqual(pack.viewXYZMatrix.count, 3 * 41)
         XCTAssertEqual(pack.xyzToSRGB.count, 9)
 
-        XCTAssertEqual(pack.films.count, 25, "Expected all 25 open-source film stocks")
+        XCTAssertEqual(pack.films.count, 73, "Expected all 73 deduplicated upstream open-source film stocks")
         XCTAssertEqual(pack.papers.count, 9, "Expected all 9 open-source print papers")
 
         for film in pack.films {
@@ -30,6 +30,15 @@ final class AgXLabTests: XCTestCase {
             XCTAssertEqual(paper.baseDensity.count, 41, "Bad baseDensity for \(paper.id)")
             XCTAssertEqual(paper.densityCurves.count, 128 * 3, "Bad densityCurves for \(paper.id)")
         }
+
+        // Verify iconic newly synced upstream profiles exist
+        let ids = Set(pack.films.map(\.id))
+        XCTAssertTrue(ids.contains("fujifilm_reala_ace_negs"))
+        XCTAssertTrue(ids.contains("fujifilm_eterna_250d_negs"))
+        XCTAssertTrue(ids.contains("cinestill_400d_fotufilm"))
+        XCTAssertTrue(ids.contains("harman_phoenix_200_fotufilm"))
+        XCTAssertTrue(ids.contains("fujifilm_velvia_50_fotufilm"))
+        XCTAssertTrue(ids.contains("ilford_delta_3200_fotufilm"))
     }
 
     func testFilmUniformsAlignmentMatchesMetal() {
@@ -52,14 +61,12 @@ final class AgXLabTests: XCTestCase {
         let decoded = try JSONDecoder().decode(DevelopRecipe.self, from: encoded)
         XCTAssertEqual(decoded, recipe)
 
-        // Switching to CineStill 800T enables strong halation and resets enlarger CMY trim
         recipe.selectFilm(cinestill)
         XCTAssertEqual(recipe.filmId, "cinestill_800t")
         XCTAssertGreaterThan(recipe.halation, 0.5)
         XCTAssertEqual(recipe.enlargerMagenta, 0)
-        XCTAssertEqual(recipe.exposureEV, 0.7) // preserves user camera exposure
+        XCTAssertEqual(recipe.exposureEV, 0.7)
 
-        // Switching to B&W HP5+ selects Ilford Multigrade paper and zeros DIR couplers
         recipe.selectFilm(hp5)
         XCTAssertEqual(recipe.paperId, "ilford_multigrade_iv_rc")
         XCTAssertEqual(recipe.dirCoupler, 0)
@@ -77,14 +84,12 @@ final class AgXLabTests: XCTestCase {
         let cool = FilmEngine.whiteBalanceGains(kelvin: 3200, tint: 0)
         XCTAssertGreaterThan(cool.z, cool.x)
 
-        // 4:3 portrait sensor cropped to 6x6 square should crop top/bottom symmetrically
         let sq = FilmEngine.cropRect(sourceWidth: 1200, sourceHeight: 1600, aspect: .square6x6)
         XCTAssertEqual(sq.x, 0, accuracy: 0.001)
         XCTAssertEqual(sq.z, 1.0, accuracy: 0.001)
         XCTAssertEqual(sq.w, 0.75, accuracy: 0.005)
         XCTAssertEqual(sq.y, 0.125, accuracy: 0.005)
 
-        // XPan panoramic stays wide 65:24 even on portrait sensor
         let xpan = FilmEngine.cropRect(sourceWidth: 1200, sourceHeight: 1600, aspect: .xpan)
         XCTAssertEqual(xpan.z, 1.0, accuracy: 0.001)
         XCTAssertLessThan(xpan.w, 0.35)
@@ -129,7 +134,7 @@ final class AgXLabTests: XCTestCase {
             return
         }
 
-        let recipe = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "kodak_portra_400"))
+        let recipe = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_reala_ace_negs"))
         let out = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 240, applyCrop: true)
         XCTAssertNotNil(out)
         XCTAssertEqual(Int(out?.size.width ?? 0), 240)

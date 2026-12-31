@@ -21,10 +21,9 @@ struct MechanicalDialView: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack {
-                Text(title.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .tracking(1.4)
-                    .foregroundStyle(.white.opacity(0.62))
+                Text(title)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.68))
 
                 Spacer()
 

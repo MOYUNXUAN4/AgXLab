@@ -1,16 +1,15 @@
-# Open-Source Attribution & Licensing
+# 开源许可与上游署名 (Attribution & Licensing)
 
-## 1. Application Code — GPL-3.0
-All Swift, Metal shader, UI, and build script source code in **AgXLab** is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for full terms.
+## 1. 应用与着色器源码 — GPL-3.0
+**AgXLab** 的全部 Swift、Metal GPU 计算着色器、UI 与打包脚本源码遵循 **GNU General Public License v3.0 (GPL-3.0)** 开源协议，详见 [LICENSE](LICENSE)。
 
-## 2. Physical Spectral Film & Print Paper Data — CC BY-SA 4.0
-The spectral sensitivity curves, H&D characteristic density curves, spectral dye absorption profiles, enlarger tungsten illuminant, and dichroic filter definitions packed into `App/Resources/FilmPack.json` are derived from the open-source **`spektrafilm`** project (formerly `agx-emulsion`) by **Andrea Volpato** and contributors:
+## 2. 82 套物理光谱胶片与相纸数据 — CC BY-SA 4.0 / GPL-3.0
+`App/Resources/FilmPack.json`（由 `scripts/pack_profiles.py` 可复现生成）收录并重采样了以下开源项目的物理光谱乳剂与相纸测量数据（41 波段 380–780 nm，128 点 H&D 曲线，并预校准中性二向色 CMY 放大机滤镜）：
 
-- Upstream repository: https://github.com/andreavolpato/spektrafilm
-- Profile data license: **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)** — https://creativecommons.org/licenses/by-sa/4.0/
-- Modifications made in `App/Resources/FilmPack.json` (generated reproducibly via `scripts/pack_profiles.py`):
-  - Resampled spectral arrays onto a 41-band 380–780 nm (10 nm step) grid and 128-point H&D curves for real-time 60 FPS Apple Metal GPU execution.
-  - Precomputed neutral dichroic CMY enlarger filter packs and exposure calibration offsets for each compatible film × paper pair.
-  - Inherited derived stocks (such as `cinestill_800t` derived from `kodak_vision3_500t` with `antihalation: "no"`).
+1. **核心 28 套彩色负片 / 反转片 / 相纸数据**：Andrea Volpato — [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm)（**CC BY-SA 4.0**）
+2. **黑白胶片、伊尔福相纸与 CineStill 800T 衍生定义**：Hanze Qiu — [JamesQiu2005/SpektraLab](https://github.com/JamesQiu2005/SpektraLab)（**GPL-3.0-or-later**）
+3. **Fotufilm 胶片光谱曲线（29 套，去重后收录 25 套）**：MUAStudio Inc. — [DhaliwalX/fotufilm-engine](https://github.com/DhaliwalX/fotufilm-engine)（**CC BY-SA 4.0**）
+4. **Negs 实验胶片光谱曲线（23 套，含 Fuji Reala Ace / Eterna / Portra NC & VC 等）**：Noah Haasis — [noahhaasis/negs](https://github.com/noahhaasis/negs)（**CC BY-SA 4.0**）
+5. **最新上游汇总同步源**：[akinal5765-byte/Silverphase](https://github.com/akinal5765-byte/Silverphase)（**GPL-3.0**）
 
-Per CC BY-SA 4.0, `App/Resources/FilmPack.json` and any derivative spectral packs generated from it remain freely licensed under **CC BY-SA 4.0**.
+依据 CC BY-SA 4.0 协议，`App/Resources/FilmPack.json` 及由其衍生的任何光谱包继续以 **CC BY-SA 4.0** 协议自由共享。

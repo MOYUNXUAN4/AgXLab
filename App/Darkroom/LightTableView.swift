@@ -22,7 +22,6 @@ struct LightTableView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                // Subtle warm darkroom light-table ambient background
                 LinearGradient(
                     colors: [
                         Color(red: 0.05, green: 0.05, blue: 0.06),
@@ -60,20 +59,20 @@ struct LightTableView: View {
                     Color.black.opacity(0.55).ignoresSafeArea()
                     VStack(spacing: 10) {
                         ProgressView().tint(brass)
-                        Text(isGeneratingSheet ? "Printing 35mm Contact Sheet…" : "Importing Negatives…")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        Text(isGeneratingSheet ? "正在印制 35mm 接触印相单…" : "正在导入底片…")
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white)
                     }
                     .padding(20)
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.12)))
                 }
             }
-            .navigationTitle("Light Table")
+            .navigationTitle("暗房灯箱")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !store.frames.isEmpty {
-                        Button(isSelectionMode ? "Cancel" : "Select") {
+                        Button(isSelectionMode ? "取消" : "选择") {
                             isSelectionMode.toggle()
                             selectedIds.removeAll()
                         }
@@ -91,7 +90,7 @@ struct LightTableView: View {
                     ) {
                         HStack(spacing: 4) {
                             Image(systemName: "plus.square.on.square")
-                            Text("Import")
+                            Text("导入")
                                 .font(.system(size: 13, weight: .semibold))
                         }
                         .foregroundStyle(brass)
@@ -118,11 +117,10 @@ struct LightTableView: View {
             Image(systemName: "film.stack")
                 .font(.system(size: 46))
                 .foregroundStyle(brass.opacity(0.85))
-            Text("LIGHT TABLE EMPTY")
-                .font(.system(size: 14, weight: .bold, design: .monospaced))
-                .tracking(2.0)
+            Text("暗房灯箱还是空的")
+                .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.white)
-            Text("Shoot frames with the live spectral camera or import existing photos & Apple ProRAW DNGs from your library for non-destructive darkroom developing.")
+            Text("可以用实时光谱相机直接拍摄，或从 iPhone 相册导入普通照片与 Apple ProRAW (DNG) 进行无损二次暗房冲洗。")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.6))
                 .multilineTextAlignment(.center)
@@ -134,8 +132,8 @@ struct LightTableView: View {
                 matching: .images,
                 photoLibrary: .shared()
             ) {
-                Label("Import Photos / ProRAW", systemImage: "photo.badge.plus")
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                Label("导入相册照片 / ProRAW", systemImage: "photo.badge.plus")
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
@@ -161,7 +159,6 @@ struct LightTableView: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                // Illuminated slide mount border
                 ZStack(alignment: .topTrailing) {
                     RoundedRectangle(cornerRadius: 6)
                         .fill(Color.black)
@@ -194,7 +191,6 @@ struct LightTableView: View {
                     }
                 }
 
-                // Film rebate markings
                 HStack(spacing: 5) {
                     Text(frame.frameCode)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -227,8 +223,8 @@ struct LightTableView: View {
             Button {
                 generateContactSheet()
             } label: {
-                Label("35mm Contact Sheet (\(selectedIds.count))", systemImage: "film")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                Label("35mm 接触印相单 (\(selectedIds.count))", systemImage: "film")
+                    .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.black)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -279,9 +275,10 @@ struct LightTableView: View {
         Task {
             var pairs: [(frame: DarkroomFrame, image: UIImage)] = []
             for frame in chosen {
+                let url = store.originalURL(for: frame)
+                let rec = frame.recipe
                 if let img = await Task.detached(priority: .userInitiated, operation: {
-                    let url = await store.originalURL(for: frame)
-                    return FilmEngine.shared.developFile(url: url, recipe: frame.recipe, maxDimension: 900, applyCrop: true)
+                    FilmEngine.shared.developFile(url: url, recipe: rec, maxDimension: 900, applyCrop: true)
                 }).value {
                     pairs.append((frame, img))
                 }

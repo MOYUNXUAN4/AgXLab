@@ -86,7 +86,7 @@ struct CameraView: View {
         }
         .sheet(isPresented: $showQuickLab) {
             QuickDarkroomSheet(recipe: $activeRecipe)
-                .presentationDetents([.height(340)])
+                .presentationDetents([.height(350)])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -216,10 +216,10 @@ struct CameraView: View {
                         Image(systemName: "camera.fill")
                             .font(.system(size: 32))
                             .foregroundStyle(brass)
-                        Text("Camera Access Required")
-                            .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                        Text("需要相机权限")
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
-                        Text("Enable Camera in iOS Settings to shoot with the live spectral viewfinder, or import photos on the Light Table.")
+                        Text("请在 iOS「设置」中允许 AgXLab 访问相机以启用实时光谱取景器，或者直接切到「灯箱」导入相册照片冲洗。")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.65))
                             .multilineTextAlignment(.center)
@@ -233,14 +233,14 @@ struct CameraView: View {
                             endPoint: .bottomTrailing
                         )
                         VStack(spacing: 8) {
-                            Text("METAL SPECTRAL VIEWFINDER")
+                            Text("METAL 物理光谱取景器")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .tracking(2)
                                 .foregroundStyle(brass)
                             Text(currentStock.name)
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.white)
-                            Text("Tap shutter to expose a synthetic studio test chart")
+                            Text("点击快门拍摄模拟影棚测试色卡")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.white.opacity(0.6))
                         }
@@ -249,12 +249,10 @@ struct CameraView: View {
                     LiveMetalViewfinder(camera: camera, recipe: activeRecipe)
                 }
 
-                // Ground-glass rule-of-thirds focusing lines
                 if showGrid {
                     ViewfinderGridOverlay()
                 }
 
-                // Tap-to-focus yellow rangefinder box
                 if let pt = camera.focusIndicatorPoint {
                     Rectangle()
                         .strokeBorder(brass, lineWidth: 1.5)
@@ -299,9 +297,8 @@ struct CameraView: View {
 
     private var bottomDeck: some View {
         VStack(spacing: 12) {
-            // Tactile mechanical Exposure EV dial right above shutter
             MechanicalDialView(
-                title: "Exposure Comp (EV)",
+                title: "曝光补偿 (EV)",
                 value: $activeRecipe.exposureEV,
                 range: -3.0...3.0,
                 step: 0.1,
@@ -312,7 +309,7 @@ struct CameraView: View {
             )
 
             HStack(alignment: .center) {
-                // Left: Last frame thumbnail → Light Table / quick editor
+                // Left: Last frame thumbnail
                 Button {
                     if let latest = store.frames.first {
                         onOpenFrame(latest)
@@ -383,9 +380,9 @@ struct CameraView: View {
                         Image(systemName: "dial.medium.fill")
                             .font(.system(size: 20))
                             .foregroundStyle(brass)
-                        Text("LAB")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.7))
+                        Text("微调")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.75))
                     }
                     .frame(width: 52, height: 52)
                     .background(
@@ -508,7 +505,7 @@ private struct QuickDarkroomSheet: View {
             ScrollView {
                 VStack(spacing: 16) {
                     MechanicalDialView(
-                        title: "White Balance",
+                        title: "色温白平衡",
                         value: $recipe.temperatureK,
                         range: 2500...10000,
                         step: 100,
@@ -516,7 +513,7 @@ private struct QuickDarkroomSheet: View {
                         formatValue: { "\(Int($0)) K" }
                     )
                     MechanicalDialView(
-                        title: "Optical Halation",
+                        title: "物理光学光晕",
                         value: $recipe.halation,
                         range: 0.0...1.5,
                         step: 0.02,
@@ -524,7 +521,7 @@ private struct QuickDarkroomSheet: View {
                         formatValue: { String(format: "%.0f%%", $0 * 100) }
                     )
                     MechanicalDialView(
-                        title: "Silver Halide Grain",
+                        title: "银盐颗粒感",
                         value: $recipe.grain,
                         range: 0.0...1.5,
                         step: 0.02,
@@ -535,9 +532,9 @@ private struct QuickDarkroomSheet: View {
                     let papers = FilmPack.shared.compatiblePapers(for: currentStock)
                     if !papers.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("ENLARGER PRINT PAPER")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .tracking(1.4)
+                            Text("放大机印相纸")
+                                .font(.system(size: 10, weight: .bold))
+                                .tracking(1.2)
                                 .foregroundStyle(.white.opacity(0.62))
 
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -549,7 +546,7 @@ private struct QuickDarkroomSheet: View {
                                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         } label: {
                                             Text(paper.shortName)
-                                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                                .font(.system(size: 12, weight: .semibold))
                                                 .foregroundStyle(active ? .black : .white.opacity(0.85))
                                                 .padding(.horizontal, 12)
                                                 .padding(.vertical, 8)
@@ -568,11 +565,11 @@ private struct QuickDarkroomSheet: View {
                 .padding(18)
             }
             .background(Color(red: 0.06, green: 0.06, blue: 0.07).ignoresSafeArea())
-            .navigationTitle("Live Chemistry & Optics")
+            .navigationTitle("实时化学与光学参数")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                         .foregroundStyle(Color(red: 0.92, green: 0.68, blue: 0.28))
                 }
             }
@@ -580,78 +577,134 @@ private struct QuickDarkroomSheet: View {
     }
 }
 
-/// Full catalog sheet displaying all 25 open-source physical film stocks grouped by emulsion family.
+/// Full catalog sheet displaying all 73 open-source physical film stocks with search & category filters.
 struct FilmStockSheet: View {
     @Binding var activeRecipe: DevelopRecipe
     @Environment(\.dismiss) private var dismiss
 
+    @State private var searchText = ""
+    @State private var filterCategory: FilmStock.Category? = nil
+
+    private let brass = Color(red: 0.92, green: 0.68, blue: 0.28)
+
+    private var visibleCategories: [FilmStock.Category] {
+        if let f = filterCategory { return [f] }
+        return FilmStock.Category.allCases
+    }
+
+    private func filteredStocks(in cat: FilmStock.Category) -> [FilmStock] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return FilmPack.shared.films.filter { stock in
+            guard stock.stockCategory == cat else { return false }
+            if q.isEmpty { return true }
+            return stock.name.lowercased().contains(q)
+                || stock.shortCode.lowercased().contains(q)
+                || stock.id.lowercased().contains(q)
+                || "\(stock.iso)".contains(q)
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    ForEach(FilmStock.Category.allCases, id: \.self) { cat in
-                        let stocks = FilmPack.shared.films.filter { $0.stockCategory == cat }
-                        if !stocks.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(cat.displayName.uppercased())
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .tracking(1.6)
-                                    .foregroundStyle(Color(red: 0.92, green: 0.68, blue: 0.28))
+            VStack(spacing: 0) {
+                // Category filter chips
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        categoryChip(title: "全部 (\(FilmPack.shared.films.count))", cat: nil)
+                        ForEach(FilmStock.Category.allCases, id: \.self) { cat in
+                            let count = FilmPack.shared.films.filter { $0.stockCategory == cat }.count
+                            if count > 0 {
+                                categoryChip(title: "\(cat.displayName) \(count)", cat: cat)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
 
-                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                                    ForEach(stocks) { stock in
-                                        let selected = activeRecipe.filmId == stock.id
-                                        Button {
-                                            activeRecipe.selectFilm(stock)
-                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                            dismiss()
-                                        } label: {
-                                            HStack(spacing: 10) {
-                                                // Film canister cap accent bar
-                                                RoundedRectangle(cornerRadius: 3)
-                                                    .fill(stock.accentColor)
-                                                    .frame(width: 6, height: 42)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        ForEach(visibleCategories, id: \.self) { cat in
+                            let stocks = filteredStocks(in: cat)
+                            if !stocks.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text(cat.displayName)
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(brass)
 
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    Text(stock.shortCode)
-                                                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                                        .foregroundStyle(.white)
-                                                        .lineLimit(1)
-                                                    Text("ISO \(stock.iso) · \(stock.antihalation == "no" ? "No Remjet" : (stock.isSlide ? "E-6 Slide" : (stock.isBW ? "B&W" : "C-41")))")
-                                                        .font(.system(size: 10, design: .monospaced))
-                                                        .foregroundStyle(.white.opacity(0.55))
-                                                        .lineLimit(1)
+                                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                                        ForEach(stocks) { stock in
+                                            let selected = activeRecipe.filmId == stock.id
+                                            Button {
+                                                activeRecipe.selectFilm(stock)
+                                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                                dismiss()
+                                            } label: {
+                                                HStack(spacing: 10) {
+                                                    RoundedRectangle(cornerRadius: 3)
+                                                        .fill(stock.accentColor)
+                                                        .frame(width: 6, height: 44)
+
+                                                    VStack(alignment: .leading, spacing: 3) {
+                                                        Text(stock.shortCode)
+                                                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                                            .foregroundStyle(.white)
+                                                            .lineLimit(1)
+                                                        Text("ISO \(stock.iso) · \(stock.processTag)")
+                                                            .font(.system(size: 10))
+                                                            .foregroundStyle(.white.opacity(0.58))
+                                                            .lineLimit(1)
+                                                    }
+                                                    Spacer(minLength: 0)
                                                 }
-                                                Spacer(minLength: 0)
+                                                .padding(10)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 10)
+                                                        .fill(selected ? Color(white: 0.18) : Color(white: 0.10))
+                                                        .overlay(
+                                                            RoundedRectangle(cornerRadius: 10)
+                                                                .strokeBorder(selected ? stock.accentColor : Color.white.opacity(0.08), lineWidth: selected ? 1.5 : 1)
+                                                        )
+                                                )
                                             }
-                                            .padding(10)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 10)
-                                                    .fill(selected ? Color(white: 0.18) : Color(white: 0.10))
-                                                    .overlay(
-                                                        RoundedRectangle(cornerRadius: 10)
-                                                            .strokeBorder(selected ? stock.accentColor : Color.white.opacity(0.08), lineWidth: selected ? 1.5 : 1)
-                                                    )
-                                            )
+                                            .buttonStyle(.plain)
                                         }
-                                        .buttonStyle(.plain)
                                     }
                                 }
                             }
                         }
                     }
+                    .padding(16)
                 }
-                .padding(16)
             }
             .background(Color(red: 0.05, green: 0.05, blue: 0.06).ignoresSafeArea())
-            .navigationTitle("Load Film Roll (25 Stocks)")
+            .searchable(text: $searchText, prompt: "搜索胶卷名称或 ISO（如 Portra、Eterna、Velvia）")
+            .navigationTitle("装载胶卷（\(FilmPack.shared.films.count) 款）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close") { dismiss() }
-                        .foregroundStyle(Color(red: 0.92, green: 0.68, blue: 0.28))
+                    Button("关闭") { dismiss() }
+                        .foregroundStyle(brass)
                 }
             }
         }
+    }
+
+    private func categoryChip(title: String, cat: FilmStock.Category?) -> some View {
+        let active = filterCategory == cat
+        return Button {
+            filterCategory = cat
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(active ? .black : .white.opacity(0.75))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule().fill(active ? brass : Color(white: 0.13))
+                )
+        }
+        .buttonStyle(.plain)
     }
 }

@@ -8,18 +8,19 @@ struct DarkroomEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum ToolTab: String, CaseIterable, Identifiable {
-        case film = "Film"
-        case paper = "Paper"
-        case light = "Light"
-        case enlarger = "CMY"
-        case optics = "Optics"
-        case frame = "Frame"
+        case film = "胶卷"
+        case paper = "相纸"
+        case light = "曝光"
+        case enlarger = "放大机"
+        case optics = "光学"
+        case frame = "画幅"
 
         var id: String { rawValue }
     }
 
     @State private var recipe: DevelopRecipe
     @State private var selectedTab: ToolTab = .film
+    @State private var showAllStocksSheet = false
     @State private var sourceCGImage: CGImage?
     @State private var originalPreview: UIImage?
     @State private var developedPreview: UIImage?
@@ -122,9 +123,8 @@ struct DarkroomEditorView: View {
                     // Overlay HUD badges
                     VStack {
                         HStack {
-                            Text(isComparingOriginal ? "ORIGINAL" : "\(currentStock.shortCode)")
+                            Text(isComparingOriginal ? "原片对比" : "\(currentStock.shortCode)")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .tracking(1.3)
                                 .foregroundStyle(isComparingOriginal ? .black : brass)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
@@ -142,12 +142,19 @@ struct DarkroomEditorView: View {
                             }
                             Spacer()
                             if zoomScale > 1.05 {
-                                Text(String(format: "%.1f× LOUPE", zoomScale))
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                Text(String(format: "%.1f× 放大镜", zoomScale))
+                                    .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
                                     .background(Capsule().fill(Color.black.opacity(0.68)))
+                            } else {
+                                Text("长按画面对比原图")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.white.opacity(0.5))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(Color.black.opacity(0.45)))
                             }
                         }
                         .padding(12)
@@ -161,7 +168,7 @@ struct DarkroomEditorView: View {
                 VStack(spacing: 10) {
                     toolTabsBar
                     toolControlsPanel
-                        .frame(height: 185)
+                        .frame(height: 192)
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 12)
@@ -175,8 +182,8 @@ struct DarkroomEditorView: View {
                 Color.black.opacity(0.55).ignoresSafeArea()
                 VStack(spacing: 10) {
                     ProgressView().tint(brass)
-                    Text("Developing Full Resolution…")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    Text("正在全分辨率物理冲洗…")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
                 }
                 .padding(20)
@@ -187,7 +194,7 @@ struct DarkroomEditorView: View {
                 VStack {
                     Spacer()
                     Text(toast)
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -205,6 +212,11 @@ struct DarkroomEditorView: View {
         }
         .onDisappear {
             store.updateRecipe(for: frame.id, recipe: recipe)
+        }
+        .sheet(isPresented: $showAllStocksSheet) {
+            FilmStockSheet(activeRecipe: $recipe)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: Binding(
             get: { shareItems != nil },
@@ -224,7 +236,7 @@ struct DarkroomEditorView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
-                    Text("Light Table")
+                    Text("灯箱")
                 }
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.9))
@@ -233,10 +245,9 @@ struct DarkroomEditorView: View {
 
             Spacer()
 
-            Text("FRAME \(frame.frameCode)")
+            Text("底片 \(frame.frameCode)")
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .tracking(1.5)
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(.white.opacity(0.8))
 
             Spacer()
 
@@ -244,28 +255,28 @@ struct DarkroomEditorView: View {
                 Button {
                     exportToPhotos()
                 } label: {
-                    Label("Save to Photos (Full Res)", systemImage: "square.and.arrow.down")
+                    Label("保存全分辨率成片到相册", systemImage: "square.and.arrow.down")
                 }
                 Button {
                     shareFullResJPEG()
                 } label: {
-                    Label("Share Developed Print", systemImage: "square.and.arrow.up")
+                    Label("分享冲洗成片", systemImage: "square.and.arrow.up")
                 }
                 Button {
                     exportTIFF16()
                 } label: {
-                    Label("Export 16-bit Archival TIFF", systemImage: "doc.richtext")
+                    Label("导出 16-bit 归档无损 TIFF", systemImage: "doc.richtext")
                 }
                 Divider()
                 Button(role: .destructive) {
                     recipe = DevelopRecipe.defaults(for: currentStock)
                 } label: {
-                    Label("Reset Enlarger Recipe", systemImage: "arrow.counterclockwise")
+                    Label("重置当前暗房配方", systemImage: "arrow.counterclockwise")
                 }
             } label: {
                 HStack(spacing: 5) {
-                    Text("Export")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    Text("导出")
+                        .font(.system(size: 12, weight: .bold))
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 12, weight: .bold))
                 }
@@ -286,11 +297,10 @@ struct DarkroomEditorView: View {
                         selectedTab = tab
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     } label: {
-                        Text(tab.rawValue.uppercased())
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .tracking(1.1)
-                            .foregroundStyle(active ? .black : .white.opacity(0.68))
-                            .padding(.horizontal, 12)
+                        Text(tab.rawValue)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(active ? .black : .white.opacity(0.72))
+                            .padding(.horizontal, 13)
                             .padding(.vertical, 7)
                             .background(
                                 Capsule()
@@ -308,58 +318,77 @@ struct DarkroomEditorView: View {
     private var toolControlsPanel: some View {
         switch selectedTab {
         case .film:
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(FilmStock.Category.allCases, id: \.self) { cat in
-                        let stocks = FilmPack.shared.films.filter { $0.stockCategory == cat }
-                        if !stocks.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(cat.displayName.uppercased())
-                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                    .tracking(1.4)
-                                    .foregroundStyle(.white.opacity(0.45))
-                                    .padding(.horizontal, 14)
+            VStack(spacing: 8) {
+                HStack {
+                    Text("当前：\(currentStock.name)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        showAllStocksSheet = true
+                    } label: {
+                        Label("搜索全部 \(FilmPack.shared.films.count) 款", systemImage: "magnifyingglass")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(brass)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
 
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
-                                        ForEach(stocks) { stock in
-                                            let selected = recipe.filmId == stock.id
-                                            Button {
-                                                recipe.selectFilm(stock)
-                                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                            } label: {
-                                                VStack(alignment: .leading, spacing: 4) {
-                                                    RoundedRectangle(cornerRadius: 2)
-                                                        .fill(stock.accentColor)
-                                                        .frame(height: 4)
-                                                    Text(stock.shortCode)
-                                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                                        .foregroundStyle(.white)
-                                                    Text("ISO \(stock.iso)")
-                                                        .font(.system(size: 9, design: .monospaced))
-                                                        .foregroundStyle(.white.opacity(0.55))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(FilmStock.Category.allCases, id: \.self) { cat in
+                            let stocks = FilmPack.shared.films.filter { $0.stockCategory == cat }
+                            if !stocks.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(cat.displayName)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.5))
+                                        .padding(.horizontal, 14)
+
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 8) {
+                                            ForEach(stocks) { stock in
+                                                let selected = recipe.filmId == stock.id
+                                                Button {
+                                                    recipe.selectFilm(stock)
+                                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                                } label: {
+                                                    VStack(alignment: .leading, spacing: 4) {
+                                                        RoundedRectangle(cornerRadius: 2)
+                                                            .fill(stock.accentColor)
+                                                            .frame(height: 4)
+                                                        Text(stock.shortCode)
+                                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                                            .foregroundStyle(.white)
+                                                            .lineLimit(1)
+                                                        Text("ISO \(stock.iso)")
+                                                            .font(.system(size: 9, design: .monospaced))
+                                                            .foregroundStyle(.white.opacity(0.55))
+                                                    }
+                                                    .frame(width: 98, alignment: .leading)
+                                                    .padding(8)
+                                                    .background(
+                                                        RoundedRectangle(cornerRadius: 8)
+                                                            .fill(selected ? Color(white: 0.20) : Color(white: 0.11))
+                                                            .overlay(
+                                                                RoundedRectangle(cornerRadius: 8)
+                                                                    .strokeBorder(selected ? stock.accentColor : Color.white.opacity(0.08), lineWidth: selected ? 1.5 : 1)
+                                                            )
+                                                    )
                                                 }
-                                                .frame(width: 96, alignment: .leading)
-                                                .padding(8)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 8)
-                                                        .fill(selected ? Color(white: 0.20) : Color(white: 0.11))
-                                                        .overlay(
-                                                            RoundedRectangle(cornerRadius: 8)
-                                                                .strokeBorder(selected ? stock.accentColor : Color.white.opacity(0.08), lineWidth: selected ? 1.5 : 1)
-                                                        )
-                                                )
+                                                .buttonStyle(.plain)
                                             }
-                                            .buttonStyle(.plain)
                                         }
+                                        .padding(.horizontal, 14)
                                     }
-                                    .padding(.horizontal, 14)
                                 }
                             }
                         }
                     }
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 4)
             }
 
         case .paper:
@@ -367,8 +396,8 @@ struct DarkroomEditorView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     let papers = FilmPack.shared.compatiblePapers(for: currentStock)
                     if currentStock.isSlide {
-                        Text("E-6 / K-14 Positive Slide Stock — viewed directly on a D50 lightbox without negative-to-paper printing.")
-                            .font(.system(size: 12, design: .monospaced))
+                        Text("当前为 E-6 / K-14 彩色反转片，直接在 D50 标准灯箱透射观片，不经负片放大机印相纸流程。")
+                            .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.65))
                             .padding(.horizontal, 16)
                     } else {
@@ -381,7 +410,7 @@ struct DarkroomEditorView: View {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     } label: {
                                         Text(paper.shortName)
-                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 11, weight: .bold))
                                             .foregroundStyle(active ? .black : .white.opacity(0.85))
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 8)
@@ -399,7 +428,7 @@ struct DarkroomEditorView: View {
 
                     VStack(spacing: 12) {
                         MechanicalDialView(
-                            title: "Print Exposure",
+                            title: "印相曝光时间",
                             value: $recipe.printExposureEV,
                             range: -1.5...1.5,
                             step: 0.05,
@@ -407,7 +436,7 @@ struct DarkroomEditorView: View {
                             formatValue: { String(format: "%+.2f EV", $0) }
                         )
                         MechanicalDialView(
-                            title: "Paper Contrast Grade",
+                            title: "相纸反差号数",
                             value: $recipe.paperContrast,
                             range: 0.70...1.40,
                             step: 0.02,
@@ -423,7 +452,7 @@ struct DarkroomEditorView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     MechanicalDialView(
-                        title: "Camera Exposure",
+                        title: "相机曝光补偿",
                         value: $recipe.exposureEV,
                         range: -3.0...3.0,
                         step: 0.1,
@@ -431,7 +460,7 @@ struct DarkroomEditorView: View {
                         formatValue: { String(format: "%+.1f EV", $0) }
                     )
                     MechanicalDialView(
-                        title: "White Balance (Kelvin)",
+                        title: "色温白平衡 (K)",
                         value: $recipe.temperatureK,
                         range: 2500...10000,
                         step: 100,
@@ -439,7 +468,7 @@ struct DarkroomEditorView: View {
                         formatValue: { "\(Int($0)) K" }
                     )
                     MechanicalDialView(
-                        title: "Green / Magenta Tint",
+                        title: "绿 / 品红偏色",
                         value: $recipe.tint,
                         range: -1.0...1.0,
                         step: 0.02,
@@ -454,7 +483,7 @@ struct DarkroomEditorView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     MechanicalDialView(
-                        title: "Dichroic Cyan Filter",
+                        title: "青色二向色滤镜 (C)",
                         value: $recipe.enlargerCyan,
                         range: -0.60...0.60,
                         step: 0.02,
@@ -463,7 +492,7 @@ struct DarkroomEditorView: View {
                         accentColor: Color(red: 0.20, green: 0.78, blue: 0.92)
                     )
                     MechanicalDialView(
-                        title: "Dichroic Magenta Filter",
+                        title: "品红二向色滤镜 (M)",
                         value: $recipe.enlargerMagenta,
                         range: -0.60...0.60,
                         step: 0.02,
@@ -472,7 +501,7 @@ struct DarkroomEditorView: View {
                         accentColor: Color(red: 0.92, green: 0.30, blue: 0.68)
                     )
                     MechanicalDialView(
-                        title: "Dichroic Yellow Filter",
+                        title: "黄色二向色滤镜 (Y)",
                         value: $recipe.enlargerYellow,
                         range: -0.60...0.60,
                         step: 0.02,
@@ -488,7 +517,7 @@ struct DarkroomEditorView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     MechanicalDialView(
-                        title: "Physical Halation Scatter",
+                        title: "物理光学光晕 (Halation)",
                         value: $recipe.halation,
                         range: 0.0...1.5,
                         step: 0.02,
@@ -497,7 +526,7 @@ struct DarkroomEditorView: View {
                         accentColor: Color(red: 0.95, green: 0.32, blue: 0.20)
                     )
                     MechanicalDialView(
-                        title: "Silver Halide Grain",
+                        title: "物理银盐颗粒 (Grain)",
                         value: $recipe.grain,
                         range: 0.0...1.5,
                         step: 0.02,
@@ -505,7 +534,7 @@ struct DarkroomEditorView: View {
                         formatValue: { String(format: "%.0f%%", $0 * 100) }
                     )
                     MechanicalDialView(
-                        title: "DIR Chemical Couplers",
+                        title: "DIR 化学耦合剂",
                         value: $recipe.dirCoupler,
                         range: 0.0...1.5,
                         step: 0.05,
@@ -542,10 +571,10 @@ struct DarkroomEditorView: View {
 
                 Toggle(isOn: $recipe.showDateImprint) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("QUARTZ DATA-BACK IMPRINT")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        Text("石英日期后背印记")
+                            .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(.white)
-                        Text("Burns glowing amber-orange date stamp into lower right")
+                        Text("在画面右下角烙印复古橙红 LED 胶片日期")
                             .font(.system(size: 11))
                             .foregroundStyle(.white.opacity(0.55))
                     }
@@ -618,9 +647,9 @@ struct DarkroomEditorView: View {
             if let fullImage {
                 do {
                     try await store.saveToPhotoLibrary(fullImage)
-                    showToast("Saved Full-Res Print to Photos")
+                    showToast("已保存全分辨率成片到相册")
                 } catch {
-                    showToast("Photo Library Permission Needed")
+                    showToast("请先授予相册写入权限")
                 }
             }
             isExporting = false
@@ -667,7 +696,7 @@ struct DarkroomEditorView: View {
                 try? tiffData.write(to: tmp, options: .atomic)
                 shareItems = [tmp]
             } else {
-                showToast("16-bit TIFF Export Unavailable")
+                showToast("16-bit TIFF 导出不可用")
             }
         }
     }
