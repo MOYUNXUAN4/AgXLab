@@ -1,26 +1,8 @@
-import SwiftUI
-import PhotosUI
 import ImageIO
+import PhotosUI
+import SwiftUI
 
-struct StockPhoto: Decodable {
-    let file: String
-    let author: String
-    let source: String
-    let license: String
-    let licenseURL: String
-    let title: String
-    let crop: [CGFloat]?
-
-    static let all: [String: StockPhoto] = {
-        guard let url = Bundle.main.url(forResource: "StockPhotos", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let photos = try? JSONDecoder().decode([String: StockPhoto].self, from: data) else { return [:] }
-        return photos
-    }()
-
-    var url: URL? { Bundle.main.url(forResource: file, withExtension: nil) }
-}
-
+/// Loads bundled studio-rendered 3D 135/120 film roll PNGs (and optional user-chosen custom covers).
 final class StockPhotoLibrary: ObservableObject {
     static let shared = StockPhotoLibrary()
     private let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -29,14 +11,21 @@ final class StockPhotoLibrary: ObservableObject {
     private let cache = NSCache<NSString, UIImage>()
 
     private init() {
-        cache.countLimit = 32
-        cache.totalCostLimit = 10 * 1024 * 1024
+        cache.countLimit = 80
+        cache.totalCostLimit = 12 * 1024 * 1024
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         custom = Set(files.filter { $0.pathExtension == "jpg" }.map { $0.deletingPathExtension().lastPathComponent })
     }
 
     private func local(_ id: String) -> URL { directory.appendingPathComponent(id + ".jpg") }
-    func hasPhoto(_ id: String) -> Bool { custom.contains(id) || StockPhoto.all[id] != nil }
+
+    static func bundledCartridgeURL(for id: String) -> URL? {
+        Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "Cartridges")
+            ?? Bundle.main.url(forResource: id, withExtension: "png")
+    }
+
+    func hasCustomCover(_ id: String) -> Bool { custom.contains(id) }
+    func hasPhoto(_ id: String) -> Bool { custom.contains(id) || Self.bundledCartridgeURL(for: id) != nil }
 
     static func thumbnail(_ source: CGImageSource, size: Int) -> CGImage? {
         CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -47,20 +36,22 @@ final class StockPhotoLibrary: ObservableObject {
     }
 
     func image(_ id: String, large: Bool = false) -> UIImage? {
-        let key = id as NSString
-        if !large, let cached = cache.object(forKey: key) { return cached }
-        let bundled = StockPhoto.all[id]
-        let personal = custom.contains(id)
-        guard let url = personal ? local(id) : bundled?.url,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              var cg = Self.thumbnail(source, size: large ? 960 : 350) else { return nil }
-        if !personal, let c = bundled?.crop, c.count == 4 {
-            let w = CGFloat(cg.width), h = CGFloat(cg.height)
-            let rect = CGRect(x: c[0]*w, y: c[1]*h, width: c[2]*w, height: c[3]*h)
-            if let cropped = cg.cropping(to: rect.integral) { cg = cropped }
+        let key = (large ? "L:" : "S:") + id as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+
+        if custom.contains(id) {
+            let url = local(id)
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let cg = Self.thumbnail(source, size: large ? 960 : 350) else { return nil }
+            let photo = UIImage(cgImage: cg)
+            cache.setObject(photo, forKey: key, cost: cg.bytesPerRow * cg.height)
+            return photo
         }
-        let photo = UIImage(cgImage: cg)
-        if !large { cache.setObject(photo, forKey: key, cost: cg.bytesPerRow * cg.height) }
+
+        guard let url = Self.bundledCartridgeURL(for: id),
+              let photo = UIImage(contentsOfFile: url.path) else { return nil }
+        let cost = photo.cgImage.map { $0.bytesPerRow * $0.height } ?? (220 * 368 * 4)
+        cache.setObject(photo, forKey: key, cost: cost)
         return photo
     }
 
@@ -75,41 +66,49 @@ final class StockPhotoLibrary: ObservableObject {
         }.value
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try jpeg.write(to: local(id), options: .atomic)
-        cache.removeObject(forKey: id as NSString)
+        cache.removeObject(forKey: ("S:" + id) as NSString)
+        cache.removeObject(forKey: ("L:" + id) as NSString)
         custom.insert(id)
     }
 
     func restore(_ id: String) throws {
         try FileManager.default.removeItem(at: local(id))
-        cache.removeObject(forKey: id as NSString)
+        cache.removeObject(forKey: ("S:" + id) as NSString)
+        cache.removeObject(forKey: ("L:" + id) as NSString)
         custom.remove(id)
     }
 }
 
+/// Studio-lit 3D 135 metal canister / 120 paper roll display, floating cleanly on the darkroom shelf.
 struct FilmCartridge: View {
     let stock: FilmStock
     var width: CGFloat
+    var height: CGFloat? = nil
     @ObservedObject private var library = StockPhotoLibrary.shared
+
+    private var resolvedHeight: CGFloat {
+        height ?? round(width * 1.48)
+    }
 
     var body: some View {
         Group {
-            if let photo = library.image(stock.id) {
-                Image(uiImage: photo).resizable().scaledToFill()
-            } else {
-                IllustratedCartridge(stock: stock, width: width * 0.67)
+            if library.hasCustomCover(stock.id), let photo = library.image(stock.id) {
+                Image(uiImage: photo)
+                    .resizable()
+                    .scaledToFill()
                     .frame(width: width, height: width)
-                    .overlay(alignment: .bottomTrailing) {
-                        Text("示意")
-                            .font(.system(size: 8, weight: .medium))
-                            .padding(.horizontal, 3).padding(.vertical, 2)
-                            .foregroundStyle(.white)
-                            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
-                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else if let roll = library.image(stock.id) {
+                Image(uiImage: roll)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: width, height: resolvedHeight, alignment: .bottom)
+            } else {
+                IllustratedCartridge(stock: stock, width: width * 0.72)
+                    .frame(width: width, height: resolvedHeight, alignment: .bottom)
             }
         }
-        .frame(width: width, height: width)
-        .background(Color(white: 0.12))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
         .accessibilityHidden(true)
     }
 }
@@ -127,31 +126,44 @@ struct StockPhotoDetail: View {
             ScrollView {
                 VStack(spacing: 16) {
                     if let photo = library.image(stock.id, large: true) {
-                        Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 380)
+                        Image(uiImage: photo)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 320)
+                            .clipShape(RoundedRectangle(cornerRadius: library.hasCustomCover(stock.id) ? 10 : 0))
                     } else {
                         IllustratedCartridge(stock: stock, width: 145)
-                        Text("胶卷示意图 · 可以用自己的实拍替换").font(.caption).foregroundStyle(.secondary)
                     }
-                    if library.custom.contains(stock.id) {
-                        Text("我的实拍 · 仅保存在本机")
-                        Button("移除自选封面", role: .destructive) {
+
+                    Text(stock.guideText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+
+                    if library.hasCustomCover(stock.id) {
+                        Text("已使用自选相册封面 · 仅保存在本机")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("恢复默认 3D 胶卷罐", role: .destructive) {
                             do { try library.restore(stock.id) } catch { self.error = true }
                         }
-                    } else if let entry = StockPhoto.all[stock.id] {
-                        Text(entry.title).font(.caption)
-                        Text("摄影  \(entry.author)").font(.subheadline)
-                        if let url = URL(string: entry.source), let license = URL(string: entry.licenseURL) {
-                            HStack { Link("来源", destination: url); Link(entry.license, destination: license) }
-                        }
-                        Text("缩略图可能只展示原照局部，沿用原图许可。").font(.caption2).foregroundStyle(.secondary)
                     }
+
                     PhotosPicker(selection: $item, matching: .images) {
-                        Label("从相册选实物照", systemImage: "photo.on.rectangle")
-                    }.buttonStyle(.borderedProminent).disabled(busy)
-                    Text("只更改这款胶卷在本机的封面，不影响冲洗效果。").font(.caption).foregroundStyle(.secondary)
-                }.padding()
+                        Label("从相册自定义封面", systemImage: "photo.on.rectangle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy)
+
+                    Text("只更改这款胶卷在本机的封面，不影响 41 波段物理冲洗效果。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding()
             }
-            .navigationTitle(stock.name).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(stock.name)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
             .onChange(of: item) { _, selection in
                 guard let selection else { return }
@@ -163,6 +175,7 @@ struct StockPhotoDetail: View {
                 }
             }
             .alert("无法更新封面", isPresented: $error) { Button("好") {} }
-        }.preferredColorScheme(.dark)
+        }
+        .preferredColorScheme(.dark)
     }
 }

@@ -48,24 +48,33 @@ struct FilmQuickShelf: View {
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: 6) {
+                    LazyHStack(alignment: .bottom, spacing: 10) {
                         ForEach(FilmPack.shared.films) { item in
                             let selected = !neutral && item.id == stock.id
                             Button { select(item) } label: {
-                                VStack(spacing: 3) {
-                                    FilmCartridge(stock: item, width: 65)
+                                VStack(spacing: 4) {
+                                    ZStack {
+                                        if selected {
+                                            Ellipse()
+                                                .fill(cabinetGold.opacity(0.24))
+                                                .frame(width: 58, height: 22)
+                                                .blur(radius: 10)
+                                                .offset(y: 26)
+                                        }
+                                        FilmCartridge(stock: item, width: 58, height: 82)
+                                            .scaleEffect(selected ? 1.06 : 0.96, anchor: .bottom)
+                                            .opacity(selected ? 1.0 : 0.86)
+                                    }
+                                    .frame(width: 66, height: 84, alignment: .bottom)
+
                                     Text(item.shortCode)
-                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 10, weight: selected ? .semibold : .regular, design: .serif))
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.68)
                                 }
-                                .foregroundStyle(selected ? cabinetGold : cabinetInk)
-                                .frame(width: 83, height: 93)
-                                .background(selected ? cabinetGold.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .strokeBorder(selected ? cabinetGold.opacity(0.58) : .clear)
-                                }
+                                .foregroundStyle(selected ? cabinetGold : cabinetMuted)
+                                .frame(width: 78, height: 102, alignment: .bottom)
+                                .animation(.easeOut(duration: 0.16), value: selected)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(item.name)
@@ -75,7 +84,7 @@ struct FilmQuickShelf: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                 }
                 .scrollIndicators(.hidden)
                 .onAppear { proxy.scrollTo(stock.id, anchor: .center) }
@@ -83,7 +92,7 @@ struct FilmQuickShelf: View {
                     withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(id, anchor: .center) }
                 }
             }
-            .background { FilmShelfBacking(ledge: 0.67) }
+            .background { FilmShelfBacking(ledge: 0.78) }
         }
         .frame(maxHeight: .infinity, alignment: .center)
         .contentShape(Rectangle())
@@ -123,7 +132,6 @@ struct FilmCabinetView: View {
     @State private var category: FilmStock.Category?
     @State private var selected: FilmStock?
     @State private var photoDetail: FilmStock?
-    @State private var photosOnly = false
     @ObservedObject private var photos = StockPhotoLibrary.shared
 
     init(recipe: DevelopRecipe, source: Binding<DecodedSourceTexture?>, previews: FilmCabinetPreviews, apply: @escaping (FilmStock) -> Void) {
@@ -136,10 +144,7 @@ struct FilmCabinetView: View {
 
     private var results: [FilmStock] {
         let terms = query.split(whereSeparator: \.isWhitespace)
-        let stocks = FilmPack.shared.films
-        let photographed = stocks.filter { photos.hasPhoto($0.id) }
-        let ordered = photosOnly ? photographed : stocks
-        return ordered.filter { stock in
+        return FilmPack.shared.films.filter { stock in
             guard category == nil || stock.stockCategory == category else { return false }
             let searchText = "\(stock.name) \(stock.shortCode) ISO \(stock.iso) \(stock.processTag) \(stock.stockCategory.displayName) \(stock.guideText) \(stock.id)"
             return terms.allSatisfy { searchText.localizedStandardContains(String($0)) }
@@ -248,15 +253,6 @@ struct FilmCabinetView: View {
     private var filters: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                Button {
-                    photosOnly.toggle()
-                } label: {
-                    Label("只看实拍", systemImage: photosOnly ? "checkmark.circle.fill" : "camera")
-                        .font(.caption.bold())
-                        .foregroundStyle(photosOnly ? cabinetWall : cabinetGold)
-                        .padding(.horizontal, 10).frame(height: 34)
-                        .background(photosOnly ? cabinetGold : Color.white.opacity(0.07), in: Capsule())
-                }
                 filter("全部", category: nil)
                 ForEach(FilmStock.Category.allCases, id: \.self) { item in
                     filter(item.displayName, category: item)
@@ -304,8 +300,8 @@ struct FilmCabinetView: View {
             if let selected {
                 Button { photoDetail = selected } label: {
                     VStack(spacing: 2) {
-                        Image(systemName: photos.hasPhoto(selected.id) ? "photo" : "camera.badge.plus")
-                        Text(photos.hasPhoto(selected.id) ? "看实物" : "补实拍").font(.caption2)
+                        Image(systemName: photos.hasCustomCover(selected.id) ? "photo" : "film")
+                        Text(photos.hasCustomCover(selected.id) ? "改封面" : "看胶卷").font(.caption2)
                     }.frame(minWidth: 44, minHeight: 44).foregroundStyle(cabinetGold)
                 }
             }
@@ -347,17 +343,20 @@ private struct FilmCabinetCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .bottomLeading) {
-                HStack(spacing: 3) {
-                    FilmCartridge(stock: stock, width: 85)
+                HStack(alignment: .bottom, spacing: 6) {
+                    FilmCartridge(stock: stock, width: 64, height: 94)
                     contactPrint
+                        .frame(height: 86)
                         .overlay(alignment: .bottomTrailing) {
                             Text("试片").font(.system(size: 9, weight: .medium))
                                 .padding(3).background(.black.opacity(0.66)).foregroundStyle(.white)
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .frame(height: 85)
-                .padding(7)
+                .frame(height: 94)
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 16, weight: .semibold))
@@ -367,7 +366,7 @@ private struct FilmCabinetCard: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
             }
-            .frame(height: 99)
+            .frame(height: 106)
             .clipped()
 
             Text(stock.name)

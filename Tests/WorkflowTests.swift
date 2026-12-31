@@ -3,17 +3,15 @@ import UIKit
 @testable import AgXLab
 
 final class WorkflowTests: XCTestCase {
-    func testBundledProductPhotographs() throws {
-        let photos = StockPhoto.all
-        XCTAssertGreaterThanOrEqual(photos.count, 33)
-        let known = Set(FilmPack.shared.films.map(\.id))
-        for (id, photo) in photos {
-            XCTAssertTrue(known.contains(id))
-            XCTAssertFalse(photo.author.isEmpty)
-            XCTAssertNotNil(URL(string: photo.licenseURL))
-            XCTAssertNotNil(URL(string: photo.source))
-            let url = try XCTUnwrap(photo.url, id)
-            XCTAssertNotNil(UIImage(contentsOfFile: url.path), id)
+    func testAllBundled3DFilmCartridges() throws {
+        let films = FilmPack.shared.films
+        XCTAssertEqual(films.count, 73)
+        for stock in films {
+            let url = try XCTUnwrap(StockPhotoLibrary.bundledCartridgeURL(for: stock.id), "Missing 3D cartridge PNG for \(stock.id)")
+            let image = try XCTUnwrap(UIImage(contentsOfFile: url.path), "Unreadable 3D cartridge PNG for \(stock.id)")
+            XCTAssertGreaterThan(image.size.width, 100, stock.id)
+            XCTAssertGreaterThan(image.size.height, 150, stock.id)
+            XCTAssertNotNil(StockPhotoLibrary.shared.image(stock.id), stock.id)
         }
     }
 
