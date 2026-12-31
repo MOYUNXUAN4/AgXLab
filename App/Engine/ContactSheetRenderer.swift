@@ -17,48 +17,15 @@ enum ContactSheetRenderer {
         return result
     }
 
-    /// Burns a classic glowing amber-orange LED quartz date stamp (`'26 12 31`) into the bottom-right corner.
+    /// Burns an amber quartz date into the lower-right corner of the photograph.
     static func applyDateImprint(to image: UIImage, date: Date) -> UIImage {
         let size = image.size
+        guard size.width > 0, size.height > 0 else { return image }
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
+        format.scale = image.scale
         return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
             image.draw(in: CGRect(origin: .zero, size: size))
-
-            let cal = Calendar.current
-            let y = cal.component(.year, from: date) % 100
-            let m = cal.component(.month, from: date)
-            let d = cal.component(.day, from: date)
-            let stamp = String(format: "'%02d  %02d  %02d", y, m, d)
-
-            let fontSize = max(14, min(size.width, size.height) * 0.036)
-            let font = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
-
-            let glow = NSShadow()
-            glow.shadowColor = UIColor(red: 1.0, green: 0.25, blue: 0.04, alpha: 0.90)
-            glow.shadowBlurRadius = fontSize * 0.42
-            glow.shadowOffset = .zero
-
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: UIColor(red: 1.0, green: 0.62, blue: 0.18, alpha: 0.94),
-                .shadow: glow,
-                .kern: fontSize * 0.08
-            ]
-            let attrStr = NSAttributedString(string: stamp, attributes: attrs)
-            let textSize = attrStr.size()
-            let marginX = size.width * 0.045
-            let marginY = size.height * 0.04
-            let rect = CGRect(
-                x: size.width - textSize.width - marginX,
-                y: size.height - textSize.height - marginY,
-                width: textSize.width,
-                height: textSize.height
-            )
-            ctx.cgContext.saveGState()
-            attrStr.draw(in: rect)
-            attrStr.draw(in: rect)
-            ctx.cgContext.restoreGState()
+            QuartzDate.draw(date, in: ctx.cgContext, imageSize: size)
         }
     }
 

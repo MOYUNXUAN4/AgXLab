@@ -25,12 +25,31 @@ struct GradingPanel: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 8) {
+                Text(guideText)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.66))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 controls
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 4)
         }
         .id(section)
+    }
+
+    private var guideText: String {
+        switch section {
+        case "光线": return "先用曝光调整整体亮度，再用高光和阴影处理局部明暗。色温向左偏冷、向右偏暖。"
+        case "曲线": return "从左到右是暗部、中间调和亮部。向上拖动控制点提亮，也可单独调整红、绿、蓝。"
+        case "混色": return "先选一种已有颜色，再调整它的色相、浓淡和明暗。"
+        case "分级": return "为阴影、中间调或高光加色。沿色轮选色，离中心越远，颜色越浓。"
+        case "效果": return "纹理和清晰度突出质感。去朦胧增强远处反差，暗角调整边缘亮度。"
+        case "细节": return "锐化让边缘更清楚。明度降噪减少粗糙感，颜色降噪减少彩色斑点。"
+        case "蒙版": return "用径向选取圆形区域，用线性从一侧渐变。拖动预览定位，羽化让边缘过渡更柔和。"
+        case "几何": return "用旋转拉正地平线，用透视修正倾斜的线条。缩放和偏移可重新安排构图。"
+        default: return ""
+        }
     }
 
     @ViewBuilder

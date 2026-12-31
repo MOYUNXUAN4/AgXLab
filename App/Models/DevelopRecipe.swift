@@ -187,6 +187,7 @@ struct DarkroomPreset: Codable, Identifiable, Equatable {
     var name: String
     let createdAt: Date
     var recipe: DevelopRecipe
+    var note: String? = nil
 }
 
 /// One frame stored on the Light Table (persists original ProRAW DNG / HEIF + non-destructive recipe).

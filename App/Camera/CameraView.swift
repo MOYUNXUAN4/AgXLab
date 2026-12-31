@@ -9,6 +9,7 @@ struct CameraView: View {
     var onOpenFrame: (DarkroomFrame) -> Void
 
     private enum ManualDialKind: String, CaseIterable, Identifiable {
+        case aperture = "光圈"
         case shutter = "快门"
         case iso = "ISO"
         case focus = "对焦"
@@ -19,14 +20,10 @@ struct CameraView: View {
     @State private var showStockSheet = false
     @State private var showQuickLab = false
     @AppStorage("finder.grid") private var showGrid = true
-    @AppStorage("finder.body") private var style: CameraBodyStyle = .hasselblad
-    @AppStorage("finder.reverse") private var reverse = true
-    @AppStorage("finder.landscape") private var landscape = false
-    private var mirrored: Bool { style.waist && reverse && camera.cameraPosition == .back }
     @State private var shutterFlash = false
     @State private var activeManualDial: ManualDialKind = .shutter
 
-    private var brass: Color { style.accent }
+    private let brass = Color(red:0.92,green:0.68,blue:0.28)
 
     private var currentStock: FilmStock {
         FilmPack.shared.film(id: activeRecipe.filmId)
@@ -57,15 +54,26 @@ struct CameraView: View {
             }
         }
         .onAppear {
-            style.apply(to: &activeRecipe, landscape: landscape)
             camera.requestAndStart()
+            #if DEBUG && targetEnvironment(simulator)
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("-demo-manual") { camera.setManualMode(true) }
+            if args.contains("-demo-editor") && store.frames.isEmpty {
+                camera.capturePhoto { data, _ in
+                    var demo = activeRecipe
+                    demo.showDateImprint = true
+                    demo.styleStrength = 35
+                    if let item = store.addFrame(data:data,isProRAW:false,recipe:demo) {
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { onOpenFrame(item) }
+                    }
+                }
+            }
+            #endif
         }
-        .onChange(of: activeRecipe.aspectRatio) { _, _ in checkFormat() }
-        .onChange(of: activeRecipe.filmGauge) { _, _ in checkFormat() }
         .tint(brass)
-        .onChange(of: style) { _, next in
-            next.apply(to: &activeRecipe, landscape: landscape)
-        }
+        .alert("拍摄设置",isPresented:Binding(get:{camera.cameraMessage != nil},set:{ if !$0 { camera.cameraMessage = nil } })) {
+            Button("知道了") { camera.cameraMessage = nil }
+        } message: { Text(camera.cameraMessage ?? "") }
         .onDisappear {
             camera.stopSession()
         }
@@ -81,19 +89,13 @@ struct CameraView: View {
         }
     }
 
-    private func checkFormat() {
-        var expected = activeRecipe
-        style.apply(to: &expected, landscape: landscape)
-        if expected != activeRecipe { style = .custom }
-    }
-
     private var finder: some View {
         GeometryReader { geo in
-            let d: CGFloat = style.waist ? 19 : 8
+            let d: CGFloat = 2
             let w = max(1, min(geo.size.width-2*d, (geo.size.height-2*d)*viewfinderAspect))
             let h = w / viewfinderAspect
             ZStack {
-                FinderHousing(style: style, inset: d)
+                RoundedRectangle(cornerRadius:5).strokeBorder(.white.opacity(0.18),lineWidth:1)
                 viewfinderStage
                     .frame(width:w,height:h)
                     .background(.black)
@@ -110,28 +112,20 @@ struct CameraView: View {
     private var topMechanicalBar: some View {
         HStack(spacing: 8) {
             Menu {
-                ForEach(CameraBodyStyle.allCases) { item in
-                    Button {
-                        style = item
-                        item.apply(to: &activeRecipe, landscape: landscape)
-                        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                    } label: {
-                        Label(item.name, systemImage: style == item ? "checkmark" : "camera")
-                    }
+                Picker("画幅",selection:$activeRecipe.aspectRatio) {
+                    ForEach(FilmAspectRatio.allCases) { ratio in Text(ratio.rawValue).tag(ratio) }
+                }
+                Picker("底片规格",selection:$activeRecipe.filmGauge) {
+                    ForEach(FilmGauge.allCases) { gauge in Text(gauge.displayName).tag(gauge) }
                 }
             } label: {
-                HStack(spacing: 7) {
-                    Capsule().fill(brass).frame(width: 3, height: 31)
-                    VStack(alignment:.leading,spacing:2) {
-                        Text(style.name).font(.system(size:18,weight:.bold,design:style == .hasselblad ? .serif : .default))
-                        Text("\(activeRecipe.filmGauge.shortLabel)  ·  \(activeRecipe.aspectRatio.rawValue)  \(style.waist ? "腰平" : "眼平")")
-                            .font(.system(size:10,weight:.medium,design:.monospaced))
-                            .foregroundStyle(.secondary)
-                    }
+                HStack(spacing:6) {
+                    Image(systemName:"aspectratio").foregroundStyle(brass)
+                    Text("\(activeRecipe.aspectRatio.rawValue) · \(activeRecipe.filmGauge.shortLabel)")
+                        .font(.system(size:13,weight:.semibold,design:.monospaced))
                     Image(systemName:"chevron.down").font(.caption2)
-                }
-                .frame(minHeight:48)
-            }.accessibilityLabel("切换机身，\(style.name)")
+                }.frame(minHeight:44)
+            }.accessibilityLabel("画幅和底片规格")
             Spacer(minLength:0)
             Button { showStockSheet = true } label: {
                 HStack(spacing:5) {
@@ -152,31 +146,13 @@ struct CameraView: View {
         Menu {
             Section("取景") {
                 Toggle("构图网格",isOn:$showGrid)
-                if style.waist {
-                    Toggle("后置腰平左右反像（仅预览）",isOn:$reverse)
-                }
-                Menu("自由画幅") {
-                    ForEach(FilmAspectRatio.allCases) { ratio in
-                        Button(ratio.rawValue) {
-                            style = .custom
-                            activeRecipe.aspectRatio = ratio
-                        }
-                    }
-                }
-                Menu("自由底片规格") {
-                    ForEach(FilmGauge.allCases) { gauge in
-                        Button(gauge.displayName) {
-                            style = .custom
-                            activeRecipe.filmGauge = gauge
-                        }
-                    }
-                }
             }
             Section("拍摄") {
                 if camera.supportsProRAW { Toggle("Apple ProRAW",isOn:$camera.useProRAW) }
                 Button { camera.toggleFlash() } label: {
                     Label("闪光灯 · " + (camera.flashMode == .off ? "关闭" : camera.flashMode == .auto ? "自动" : "开启"),systemImage:flashIconName)
                 }
+                .disabled(camera.isManualMode)
                 Toggle("日期印记",isOn:$activeRecipe.showDateImprint)
                 Toggle("胶片黑边",isOn:$activeRecipe.showFilmBorder)
             }
@@ -233,11 +209,11 @@ struct CameraView: View {
                     }
                 } else {
                     LiveMetalViewfinder(camera: camera, recipe: activeRecipe)
-                        .scaleEffect(x: mirrored ? -1 : 1, y: 1)
+
                 }
 
-                if !camera.permissionDenied {
-                    FinderGlass(bodyStyle: style, showGrid: showGrid)
+                if showGrid && !camera.permissionDenied {
+                    FinderGlass()
                 }
 
                 if let pt = camera.focusIndicatorPoint {
@@ -254,7 +230,7 @@ struct CameraView: View {
                     x: max(0, min(1, location.x / max(geo.size.width, 1))),
                     y: max(0, min(1, location.y / max(geo.size.height, 1)))
                 )
-                camera.focus(atNormalizedPoint: norm, aspect: activeRecipe.aspectRatio, reversed: mirrored)
+                camera.focus(atNormalizedPoint: norm, aspect: activeRecipe.aspectRatio)
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
@@ -262,24 +238,15 @@ struct CameraView: View {
 
     private var zoomAndGaugeBar: some View {
         HStack(spacing: 2) {
-            Button { camera.setManualMode(!camera.isManualMode) } label: {
-                Text(camera.isManualMode ? "M" : "A").font(.headline)
-                    .foregroundStyle(brass).frame(width:38,height:44)
-            }.accessibilityLabel(camera.isManualMode ? "手动曝光" : "自动曝光")
-            if style == .rb67 {
-                Button {
-                    landscape.toggle()
-                    style.apply(to:&activeRecipe,landscape:landscape)
-                    UIImpactFeedbackGenerator(style:.rigid).impactOccurred()
-                } label: {
-                    Image(systemName:"rotate.right").frame(width:40,height:44)
-                }.accessibilityLabel("旋转后背，\(activeRecipe.aspectRatio.rawValue)")
-            } else if style.waist && camera.cameraPosition == .back {
-                Button { reverse.toggle() } label: {
-                    Image(systemName:"arrow.left.and.right")
-                        .foregroundStyle(reverse ? brass : .white).frame(width:40,height:44)
-                }.accessibilityLabel(reverse ? "关闭左右反像" : "开启左右反像")
-            }
+            Button {
+                activeManualDial = .shutter
+                camera.setManualMode(!camera.isManualMode)
+            } label: {
+                HStack(spacing:3) {
+                    Text(camera.isManualMode ? "M 手动" : "A 自动").font(.system(size:12,weight:.bold))
+                    Image(systemName:"chevron.up.chevron.down").font(.system(size:9))
+                }.foregroundStyle(brass).frame(width:72,height:44)
+            }.disabled(camera.changingInput || camera.isCapturing)
             Spacer(minLength:0)
             ForEach(camera.availableZoomStops, id:\.self) { stop in
                 let selected = abs(camera.zoomFactor - stop) < 0.08
@@ -360,11 +327,11 @@ struct CameraView: View {
                 Spacer()
 
                 Button { triggerShutter() } label: {
-                    ReleaseButtonFace(style: style, busy: camera.isCapturing)
+                    ReleaseButtonFace(busy: camera.isCapturing)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("拍照")
-                .disabled(camera.isCapturing || camera.permissionDenied)
+                .disabled(camera.isCapturing || camera.permissionDenied || camera.changingInput)
 
                 Spacer()
 
@@ -410,12 +377,13 @@ struct CameraView: View {
                     } label: {
                         let subtitle: String = {
                             switch kind {
+                            case .aperture: return camera.manualAperture > 0 ? String(format:"ƒ/%.1f",camera.manualAperture) : "—"
                             case .shutter: return CameraController.formatShutter(log2Seconds: camera.manualShutterLog2)
                             case .iso: return "\(Int(camera.manualISO))"
                             case .focus: return camera.isManualFocus ? String(format: "%.2f", camera.manualFocusPosition) : "AF"
                             }
                         }()
-                        HStack(spacing: 4) {
+                        VStack(spacing: 2) {
                             Text(kind.rawValue)
                             Text(subtitle)
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -424,16 +392,29 @@ struct CameraView: View {
                         .foregroundStyle(active ? .black : .white.opacity(0.78))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(active ? brass : Color(white: 0.13)))
+                        .background(RoundedRectangle(cornerRadius:7).fill(active ? brass : Color(white: 0.13)))
                     }
                     .buttonStyle(.plain)
                 }
             }
 
             switch activeManualDial {
+            case .aperture:
+                if let range = camera.apertureRange {
+                    MechanicalDialView(title:"光圈 · 数值越小，进光越多",value:Binding(
+                        get:{camera.manualAperture},
+                        set:{ number in
+                            camera.manualAperture = number
+                            camera.applyManualExposure(iso:camera.manualISO,shutterLog2:camera.manualShutterLog2)
+                        }),range:range,step:0.1,defaultValue:range.lowerBound,
+                        formatValue:{String(format:"ƒ/%.1f",$0)})
+                } else {
+                    Text("当前镜头或系统未开放可调光圈。可用快门和 ISO 调整亮度。")
+                        .font(.caption).foregroundStyle(.secondary).frame(height:60)
+                }
             case .shutter:
                 MechanicalDialView(
-                    title: "手动快门速度",
+                    title: "快门 · 越快越能定格运动",
                     value: Binding(
                         get: { camera.manualShutterLog2 },
                         set: { newVal in
@@ -449,7 +430,7 @@ struct CameraView: View {
 
             case .iso:
                 MechanicalDialView(
-                    title: "手动感光度 (ISO)",
+                    title: "ISO · 越高越亮，噪点也越多",
                     value: Binding(
                         get: { camera.manualISO },
                         set: { newVal in
@@ -464,6 +445,10 @@ struct CameraView: View {
                 )
 
             case .focus:
+                if !camera.manualFocusAvailable {
+                    Text("当前镜头不支持手动对焦，可点按画面尝试自动对焦。")
+                        .font(.caption).foregroundStyle(.secondary).frame(height:60)
+                } else {
                 MechanicalDialView(
                     title: camera.isManualFocus ? "手动对焦（再点上方「对焦」恢复自动）" : "对焦距离（滑动进入手动对焦）",
                     value: Binding(
@@ -481,6 +466,7 @@ struct CameraView: View {
                     },
                     onEditingEnded: nil
                 )
+                }
             }
         }
     }
@@ -582,7 +568,7 @@ private struct QuickDarkroomSheet: View {
                     // Favorite Darkroom Presets strip
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("暗房配方收藏夹")
+                            Text("配方 · 一键套用胶卷和调色设置")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(brass)
                             Spacer()
@@ -612,6 +598,10 @@ private struct QuickDarkroomSheet: View {
                                                 .font(.system(size: 11, weight: .bold))
                                                 .foregroundStyle(.white)
                                                 .lineLimit(1)
+                                            Text(preset.guideText)
+                                                .font(.caption2).foregroundStyle(.white.opacity(0.8))
+                                                .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                                                .frame(width:178,alignment:.leading)
                                             Text("\(FilmPack.shared.film(id: preset.recipe.filmId).shortCode) · \(preset.recipe.filmGauge.shortLabel)")
                                                 .font(.system(size: 9, design: .monospaced))
                                                 .foregroundStyle(.white.opacity(0.55))
@@ -697,10 +687,12 @@ private struct QuickDarkroomSheet: View {
                     let papers = FilmPack.shared.compatiblePapers(for: currentStock)
                     if !papers.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("放大机印相纸")
+                            Text("相纸 · 决定印出来的冷暖和明暗反差")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(.white.opacity(0.68))
 
+                            Text(FilmPack.shared.paper(id:recipe.paperId).guideText)
+                                .font(.caption).foregroundStyle(.secondary)
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(papers) { paper in
@@ -770,6 +762,7 @@ struct FilmStockSheet: View {
             if q.isEmpty { return true }
             return stock.name.lowercased().contains(q)
                 || stock.shortCode.lowercased().contains(q)
+                || stock.guideText.contains(q)
                 || stock.id.lowercased().contains(q)
                 || "\(stock.iso)".contains(q)
         }
@@ -804,7 +797,7 @@ struct FilmStockSheet: View {
 
                                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                                         ForEach(stocks) { stock in
-                                            let selected = activeRecipe.filmId == stock.id
+                                            let selected = !activeRecipe.post.neutralBase && activeRecipe.filmId == stock.id
                                             Button {
                                                 activeRecipe.selectFilm(stock)
                                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -820,6 +813,9 @@ struct FilmStockSheet: View {
                                                             .font(.system(size: 12, weight: .bold, design: .monospaced))
                                                             .foregroundStyle(.white)
                                                             .lineLimit(1)
+                                                        Text(stock.guideText)
+                                                            .font(.system(size:11)).foregroundStyle(.white.opacity(0.8))
+                                                            .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                                                         Text("ISO \(stock.iso) · \(stock.processTag)")
                                                             .font(.system(size: 10))
                                                             .foregroundStyle(.white.opacity(0.58))

@@ -59,22 +59,20 @@ jobs:
           retention-days: 30
 
       - name: Capture camera layouts
-        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           mkdir -p build/screens
           xcrun simctl boot "$SIM_ID" || true
           sleep 6
           xcrun simctl install "$SIM_ID" build/TestData/Build/Products/Debug-iphonesimulator/AgXLab.app
-          for body in hasselblad rb67 f3; do
-            xcrun simctl launch --terminate-running-process "$SIM_ID" com.moyunxuan.agxlab -finder.body "$body"
-            sleep 4
+          for body in camera manual editor; do
+            xcrun simctl launch --terminate-running-process "$SIM_ID" com.moyunxuan.agxlab "-demo-$body"
+            sleep 7
             xcrun simctl io "$SIM_ID" screenshot "build/screens/$body.png"
           done
 
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
         with:
           name: Camera-screens
           path: build/screens

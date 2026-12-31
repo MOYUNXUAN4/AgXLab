@@ -9,7 +9,12 @@ struct DarkroomEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum ToolTab: String, CaseIterable, Identifiable {
+        case film = "胶卷"
+        case style = "风格化"
         case light = "光线"
+        case presets = "配方"
+        case paper = "相纸"
+        case enlarger = "放大机"
         case curve = "曲线"
         case mixer = "混色"
         case grading = "分级"
@@ -18,10 +23,6 @@ struct DarkroomEditorView: View {
         case mask = "蒙版"
         case clone = "仿制"
         case geometry = "几何"
-        case film = "胶卷"
-        case paper = "相纸"
-        case presets = "配方"
-        case enlarger = "放大机"
         case optics = "光学"
         case frame = "画幅"
 
@@ -29,7 +30,7 @@ struct DarkroomEditorView: View {
     }
 
     @State private var recipe: DevelopRecipe
-    @State private var selectedTab: ToolTab = .light
+    @State private var selectedTab: ToolTab = .film
     @State private var pickingSource = false
     @State private var undo: [DevelopRecipe] = []
     @State private var redo: [DevelopRecipe] = []
@@ -205,8 +206,6 @@ struct DarkroomEditorView: View {
 
                 // Darkroom enlarger console
                 VStack(spacing: 5) {
-                    StyleStrengthSlider(value:$recipe.styleStrength)
-                        .padding(.horizontal,16)
                     toolTabsBar
                     toolControlsPanel
                         .frame(height: 202)
@@ -416,7 +415,38 @@ struct DarkroomEditorView: View {
     private var toolControlsPanel: some View {
         switch selectedTab {
         case .clone:
-            CloneControls(post:$recipe.post,pickingSource:$pickingSource)
+            ScrollView {
+                VStack(spacing: 6) {
+                    toolGuide("用附近干净的区域覆盖瑕疵。先定位要修的位置，再选取用于覆盖的区域。")
+                        .padding(.horizontal, 16)
+                    CloneControls(post: $recipe.post, pickingSource: $pickingSource)
+                }
+            }
+        case .style:
+            ScrollView {
+                VStack(spacing: 10) {
+                    toolGuide("调节冲印与调色效果的整体浓淡。0% 保留构图和仿制修复，100% 使用当前配方的完整效果。")
+                    StyleStrengthSlider(value: $recipe.styleStrength)
+                    HStack(spacing: 6) {
+                        ForEach([25, 50, 75, 100], id: \.self) { strength in
+                            let active = recipe.styleStrength == Float(strength)
+                            Button {
+                                recipe.styleStrength = Float(strength)
+                            } label: {
+                                Text("\(strength)%")
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(active ? .black : .white.opacity(0.82))
+                                    .frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(RoundedRectangle(cornerRadius: 7).fill(active ? brass : Color(white: 0.13)))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+            }
         case .presets:
             VStack(spacing: 10) {
                 HStack {
@@ -437,7 +467,8 @@ struct DarkroomEditorView: View {
                 .padding(.horizontal, 14)
 
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    LazyVStack(spacing: 8) {
+                        toolGuide("配方保存胶卷、相纸和当前编辑参数。点按收藏即可将整套设置应用到这张照片。")
                         ForEach(store.presets) { preset in
                             let stock = FilmPack.shared.film(id: preset.recipe.filmId)
                             HStack(spacing: 8) {
@@ -454,10 +485,7 @@ struct DarkroomEditorView: View {
                                                 .font(.system(size: 11, weight: .bold))
                                                 .foregroundStyle(.white)
                                                 .lineLimit(1)
-                                            Text("\(stock.shortCode) · \(preset.recipe.filmGauge.shortLabel)")
-                                                .font(.system(size: 9, design: .monospaced))
-                                                .foregroundStyle(.white.opacity(0.55))
-                                                .lineLimit(1)
+                                            toolGuide(preset.guideText)
                                         }
                                         Spacer(minLength: 0)
                                     }
@@ -486,27 +514,33 @@ struct DarkroomEditorView: View {
             }
 
         case .film:
-            VStack(spacing: 8) {
-                Toggle("中性底色 · 跳过胶片和印相", isOn:$recipe.post.neutralBase)
-                    .font(.caption).padding(.horizontal,14)
-                HStack {
-                    Text("当前：\(currentStock.name)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .lineLimit(1)
-                    Spacer()
-                    Button {
-                        showAllStocksSheet = true
-                    } label: {
-                        Label("搜索全部 \(FilmPack.shared.films.count) 款", systemImage: "magnifyingglass")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(brass)
+            ScrollView {
+                VStack(spacing: 8) {
+                    toolGuide("先选胶卷，定下照片的色彩和反差。想直接调光或调色，可以开启中性底色。")
+                        .padding(.horizontal, 14)
+                    Toggle("中性底色", isOn: $recipe.post.neutralBase)
+                        .font(.caption)
+                        .tint(brass)
+                        .padding(.horizontal, 14)
+                    HStack {
+                        Text("当前：\(currentStock.name)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            showAllStocksSheet = true
+                        } label: {
+                            Label("搜索全部 \(FilmPack.shared.films.count) 款", systemImage: "magnifyingglass")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(brass)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
+                    .padding(.horizontal, 14)
+                    toolGuide(currentStock.guideText)
+                        .padding(.horizontal, 14)
 
-                ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(FilmStock.Category.allCases, id: \.self) { cat in
                             let stocks = FilmPack.shared.films.filter { $0.stockCategory == cat }
@@ -549,6 +583,9 @@ struct DarkroomEditorView: View {
                                                     )
                                                 }
                                                 .buttonStyle(.plain)
+                                                .accessibilityLabel(stock.name)
+                                                .accessibilityHint(stock.guideText)
+                                                .accessibilityAddTraits(selected ? .isSelected : [])
                                             }
                                         }
                                         .padding(.horizontal, 14)
@@ -565,8 +602,10 @@ struct DarkroomEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     let papers = FilmPack.shared.compatiblePapers(for: currentStock)
+                    toolGuide("相纸决定印出来的明暗、反差和色调。换一款相纸，就像换一种印相材料。")
+                        .padding(.horizontal, 16)
                     if currentStock.isSlide {
-                        Text("当前为 E-6 / K-14 彩色反转片，直接在 D50 标准灯箱透射观片，不经负片放大机印相纸流程。")
+                        Text("反转片可直接在灯箱上观看。请选择负片胶卷来体验相纸印相。")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.65))
                             .padding(.horizontal, 16)
@@ -590,9 +629,15 @@ struct DarkroomEditorView: View {
                                             )
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityHint(paper.guideText)
+                                    .accessibilityAddTraits(active ? .isSelected : [])
                                 }
                             }
                             .padding(.horizontal, 16)
+                        }
+                        if let paper = papers.first(where: { $0.id == recipe.paperId }) {
+                            toolGuide(paper.guideText)
+                                .padding(.horizontal, 16)
                         }
                     }
 
@@ -627,6 +672,7 @@ struct DarkroomEditorView: View {
         case .enlarger:
             ScrollView {
                 VStack(spacing: 12) {
+                    toolGuide("用青、品红、黄滤镜微调整张印相的偏色。每次少量调整，观察肤色和中性区域。")
                     MechanicalDialView(
                         title: "青色二向色滤镜 (C)",
                         value: $recipe.enlargerCyan,
@@ -661,6 +707,7 @@ struct DarkroomEditorView: View {
         case .optics:
             ScrollView {
                 VStack(spacing: 12) {
+                    toolGuide("颗粒改变质感，光晕让亮边微微发光。底片尺寸会改变颗粒与光晕的尺度。")
                     // Physical film gauge selector directly above grain/halation
                     HStack(spacing: 6) {
                         ForEach(FilmGauge.allCases) { gauge in
@@ -721,7 +768,10 @@ struct DarkroomEditorView: View {
         case .frame:
             ScrollView {
                 VStack(spacing: 12) {
-                    Toggle("保留原图比例", isOn:$recipe.post.originalAspect).font(.caption)
+                    toolGuide("保留拍摄比例，或选择新的裁切比例。胶片边框和日期可分别开启。")
+                    Toggle("保留原图比例", isOn: $recipe.post.originalAspect)
+                        .font(.caption)
+                        .tint(brass)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                         ForEach(FilmAspectRatio.allCases) { ratio in
                             let active = !recipe.post.originalAspect && recipe.aspectRatio == ratio
@@ -772,6 +822,15 @@ struct DarkroomEditorView: View {
                 .padding(.top, 4)
             }
         }
+    }
+
+    private func toolGuide(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.white.opacity(0.66))
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func loadSourceAndRender() {

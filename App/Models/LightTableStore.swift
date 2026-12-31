@@ -216,32 +216,28 @@ final class LightTableStore: ObservableObject {
     }
 
     private func loadPresets() {
-        if let data = try? Data(contentsOf: presetsURL),
-           let decoded = try? JSONDecoder().decode([DarkroomPreset].self, from: data) {
-            presets = decoded
-            return
+        let marker = baseURL.appendingPathComponent("starter-recipes-v15")
+        let catalog = DarkroomPreset.starterRecipes()
+        if let data = try? Data(contentsOf: presetsURL) {
+            guard let existing = try? JSONDecoder().decode([DarkroomPreset].self,from:data) else { return }
+            presets = existing
+            if FileManager.default.fileExists(atPath:marker.path) { return }
+            for item in catalog {
+                if let i = presets.firstIndex(where:{ $0.name == item.name }) {
+                    if presets[i].recipe == item.recipe { presets[i].note = item.note }
+                } else {
+                    presets.append(item)
+                }
+            }
+        } else {
+            presets = catalog
         }
-        // Seed 3 curated darkroom starter presets on first launch
-        var night800T = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "cinestill_800t"))
-        night800T.temperatureK = 4600
-        night800T.halation = 1.05
-        night800T.showFilmBorder = true
-
-        var soft400H = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_pro_400h"))
-        soft400H.exposureEV = 0.5
-        soft400H.filmGauge = .medium120
-
-        var streetHP5 = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "ilford_hp5_plus_400"))
-        streetHP5.paperContrast = 1.16
-        streetHP5.grain = 0.80
-        streetHP5.filmGauge = .mm35
-
-        presets = [
-            DarkroomPreset(id: UUID(), name: "霓虹夜拍 · 800T 强光晕", createdAt: Date(), recipe: night800T),
-            DarkroomPreset(id: UUID(), name: "日系空气感 · 120 400H", createdAt: Date(), recipe: soft400H),
-            DarkroomPreset(id: UUID(), name: "街头硬调 · HP5+ 黑白", createdAt: Date(), recipe: streetHP5),
-        ]
-        persistPresets()
+        if let data = try? JSONEncoder().encode(presets) {
+            do {
+                try data.write(to:presetsURL,options:.atomic)
+                try Data().write(to:marker,options:.atomic)
+            } catch { return }
+        }
     }
 
     private func persistPresets() {

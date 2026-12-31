@@ -64,20 +64,21 @@ final class AgXLabTests: XCTestCase {
         XCTAssertEqual(store.frames,[a,b,c])
     }
 
-    func testCameraBodyFormatsPreserveFilm() {
-        var recipe = DevelopRecipe()
-        let stock = recipe.filmId
-        CameraBodyStyle.hasselblad.apply(to: &recipe, landscape: true)
-        XCTAssertEqual(recipe.aspectRatio, .square6x6)
-        XCTAssertEqual(recipe.filmGauge, .medium120)
-        CameraBodyStyle.rb67.apply(to: &recipe, landscape: true)
-        XCTAssertEqual(recipe.aspectRatio, .rbLandscape)
-        CameraBodyStyle.rb67.apply(to: &recipe, landscape: false)
-        XCTAssertEqual(recipe.aspectRatio, .rbPortrait)
-        CameraBodyStyle.f3.apply(to: &recipe, landscape: false)
-        XCTAssertEqual(recipe.filmGauge, .mm35)
-        XCTAssertEqual(recipe.aspectRatio, .full35)
-        XCTAssertEqual(recipe.filmId, stock)
+    func testSensorMappingAndLensMirroring() {
+        let pt = CGPoint(x:0.25,y:0.75)
+        XCTAssertEqual(CameraController.sensorPoint(pt,angle:0,mirrored:true),CGPoint(x:0.75,y:0.75))
+        XCTAssertEqual(CameraController.sensorPoint(pt,angle:90,mirrored:true),CGPoint(x:0.75,y:0.25))
+        XCTAssertEqual(CameraController.sensorPoint(pt,angle:90,mirrored:false),CGPoint(x:0.75,y:0.75))
+        XCTAssertEqual(CameraController.sensorPoint(pt,angle:270,mirrored:false),CGPoint(x:0.25,y:0.25))
+    }
+
+    func testGuidesAndStarters() {
+        let pack = FilmPack.shared
+        XCTAssertTrue(pack.films.allSatisfy { !$0.guideText.isEmpty })
+        XCTAssertTrue(pack.papers.allSatisfy { !$0.guideText.isEmpty })
+        let presets = DarkroomPreset.starterRecipes()
+        XCTAssertEqual(presets.count,12)
+        XCTAssertTrue(presets.allSatisfy { !$0.guideText.isEmpty && $0.recipe.post.validLayout })
     }
 
     func testFilmPackLoadsAll82UpstreamProfiles() {
@@ -243,13 +244,27 @@ final class AgXLabTests: XCTestCase {
     }
 
     @MainActor
+    func testUpgradeExistingLibrary() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        let previous = DarkroomPreset(id:UUID(),name:"自定义",createdAt:Date(),recipe:DevelopRecipe())
+        try JSONEncoder().encode([previous]).write(to:root.appendingPathComponent("presets.json"))
+        let upgraded = LightTableStore(rootURL:root)
+        XCTAssertEqual(upgraded.presets.first,previous)
+        XCTAssertEqual(upgraded.presets.count,13)
+        upgraded.deletePreset(id:upgraded.presets[1].id)
+        XCTAssertEqual(LightTableStore(rootURL:root).presets.count,12)
+    }
+
+    @MainActor
     func testPresetPersistence() {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("AgXLabPresetTest_\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
         let store = LightTableStore(rootURL: tmpDir)
         let initialCount = store.presets.count
-        XCTAssertGreaterThanOrEqual(initialCount, 3)
+        XCTAssertEqual(initialCount, 12)
 
         var r = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_eterna_250d_negs"))
         r.filmGauge = .halfFrame
