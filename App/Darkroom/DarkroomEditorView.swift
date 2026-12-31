@@ -38,7 +38,11 @@ struct DarkroomEditorView: View {
     @State private var lastChange = Date.distantPast
     @AppStorage("editor.histogram") private var histogram = true
     private var editingMask: Bool { selectedTab == .mask && recipe.post.maskMode != 0 }
-    @State private var showAllStocksSheet = false
+    @State private var showFilmCabinet = false
+    @State private var cabinetPreviews = FilmCabinetPreviews()
+    #if DEBUG
+    @State private var didOpenDemoCabinet = false
+    #endif
     @State private var showSavePresetAlert = false
     @State private var newPresetName = ""
 
@@ -245,7 +249,7 @@ struct DarkroomEditorView: View {
             }
         }
         .onAppear {
-            loadSourceAndRender()
+            if decodedSource == nil { loadSourceAndRender() }
         }
         .onChange(of: selectedTab) { old, new in
             lastChange = .distantPast
@@ -272,13 +276,12 @@ struct DarkroomEditorView: View {
             schedulePreviewRender(for: newRecipe)
         }
         .onDisappear {
+            guard !showFilmCabinet else { return }
             renderTask?.cancel()
             store.updateRecipe(for: frame.id, recipe: recipe)
         }
-        .sheet(isPresented: $showAllStocksSheet) {
-            FilmStockSheet(activeRecipe: $recipe)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        .fullScreenCover(isPresented: $showFilmCabinet) {
+            FilmCabinetView(recipe: recipe, source: $decodedSource, previews: cabinetPreviews, apply: chooseFilm)
         }
         .sheet(isPresented: Binding(
             get: { shareItems != nil },
@@ -514,87 +517,12 @@ struct DarkroomEditorView: View {
             }
 
         case .film:
-            ScrollView {
-                VStack(spacing: 8) {
-                    Toggle("中性底色 · 跳过胶卷和印相", isOn: $recipe.post.neutralBase)
-                        .font(.caption)
-                        .tint(brass)
-                        .padding(.horizontal, 14)
-                    HStack {
-                        Text("当前：\(currentStock.name)")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .lineLimit(1)
-                        Spacer()
-                        Button {
-                            showAllStocksSheet = true
-                        } label: {
-                            Label("搜索全部 \(FilmPack.shared.films.count) 款", systemImage: "magnifyingglass")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(brass)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 14)
-                    toolGuide(recipe.post.neutralBase ? "保留原始色彩，选择下方胶卷可重新启用胶片效果。" : currentStock.guideText)
-                        .padding(.horizontal, 14)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(FilmStock.Category.allCases, id: \.self) { cat in
-                            let stocks = FilmPack.shared.films.filter { $0.stockCategory == cat }
-                            if !stocks.isEmpty {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(cat.displayName)
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white.opacity(0.5))
-                                        .padding(.horizontal, 14)
-
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 8) {
-                                            ForEach(stocks) { stock in
-                                                let selected = !recipe.post.neutralBase && recipe.filmId == stock.id
-                                                Button {
-                                                    recipe.selectFilm(stock)
-                                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                                } label: {
-                                                    VStack(alignment: .leading, spacing: 4) {
-                                                        RoundedRectangle(cornerRadius: 2)
-                                                            .fill(stock.accentColor)
-                                                            .frame(height: 4)
-                                                        Text(stock.shortCode)
-                                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                                            .foregroundStyle(.white)
-                                                            .lineLimit(1)
-                                                        Text("ISO \(stock.iso)")
-                                                            .font(.system(size: 9, design: .monospaced))
-                                                            .foregroundStyle(.white.opacity(0.55))
-                                                    }
-                                                    .frame(width: 98, alignment: .leading)
-                                                    .padding(8)
-                                                    .background(
-                                                        RoundedRectangle(cornerRadius: 8)
-                                                            .fill(selected ? Color(white: 0.20) : Color(white: 0.11))
-                                                            .overlay(
-                                                                RoundedRectangle(cornerRadius: 8)
-                                                                    .strokeBorder(selected ? stock.accentColor : Color.white.opacity(0.08), lineWidth: selected ? 1.5 : 1)
-                                                            )
-                                                    )
-                                                }
-                                                .buttonStyle(.plain)
-                                                .accessibilityLabel(stock.name)
-                                                .accessibilityHint(stock.guideText)
-                                                .accessibilityAddTraits(selected ? .isSelected : [])
-                                            }
-                                        }
-                                        .padding(.horizontal, 14)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
+            FilmQuickShelf(
+                stock: currentStock,
+                neutral: $recipe.post.neutralBase,
+                openCabinet: { showFilmCabinet = true },
+                select: chooseFilm
+            )
 
         case .paper:
             ScrollView {
@@ -846,6 +774,12 @@ struct DarkroomEditorView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func chooseFilm(_ stock: FilmStock) {
+        guard recipe.post.neutralBase || recipe.filmId != stock.id else { return }
+        recipe.selectFilm(stock)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
     private func loadSourceAndRender() {
         let url = store.originalURL(for: frame)
         let currentRecipe = recipe
@@ -858,6 +792,12 @@ struct DarkroomEditorView: View {
                     self.decodedSource = source
                     self.originalPreview = source.previewUIImage
                     self.developedPreview = dev
+                    #if DEBUG
+                    if !self.didOpenDemoCabinet && ProcessInfo.processInfo.arguments.contains("-demo-cabinet") {
+                        self.didOpenDemoCabinet = true
+                        self.showFilmCabinet = true
+                    }
+                    #endif
                     if self.recipe != currentRecipe || self.selectedTab == .mask || self.selectedTab == .clone { self.schedulePreviewRender(for: self.recipe) }
                 }
             }
