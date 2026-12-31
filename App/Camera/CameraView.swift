@@ -554,8 +554,10 @@ struct LiveMetalViewfinder: UIViewRepresentable {
             }
             let pb = frame.pixel
             lastFrame = frame.number
-            cb.addCompletedHandler { [available, pb] _ in
-                withExtendedLifetime(pb) { available.signal() }
+            let limiter = available
+            cb.addCompletedHandler { _ in
+                withExtendedLifetime(pb) {}
+                _ = limiter.signal()
             }
 
             FilmEngine.shared.renderLiveFrame(
