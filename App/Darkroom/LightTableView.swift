@@ -15,6 +15,7 @@ struct LightTableView: View {
     @State private var selectedIds: Set<UUID> = []
     @State private var isGeneratingSheet = false
     @State private var shareItems: [Any]?
+    @AppStorage("lighttable.neutral") private var neutralImport = false
     @State private var syncConfirmation = false
 
     private let brass = Color(red: 0.92, green: 0.68, blue: 0.28)
@@ -60,7 +61,7 @@ struct LightTableView: View {
                     Color.black.opacity(0.55).ignoresSafeArea()
                     VStack(spacing: 10) {
                         ProgressView().tint(brass)
-                        Text(isGeneratingSheet ? "正在印制 印样…" : "正在导入底片…")
+                        Text(isGeneratingSheet ? "正在印制接触印样…" : "正在导入底片…")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white)
                     }
@@ -82,6 +83,13 @@ struct LightTableView: View {
                     }
                 }
 
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Toggle("中性导入 · 原比例无胶片",isOn:$neutralImport)
+                    } label: {
+                        Image(systemName:neutralImport ? "circle.lefthalf.filled" : "film")
+                    }.accessibilityLabel("导入设置")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     PhotosPicker(
                         selection: $pickerItems,
@@ -292,7 +300,11 @@ struct LightTableView: View {
 
     private func importSelectedPhotos(_ items: [PhotosPickerItem]) {
         isImporting = true
-        let recipe = activeRecipe
+        var recipe = neutralImport ? DevelopRecipe() : activeRecipe
+        if neutralImport {
+            recipe.post.neutralBase = true
+            recipe.post.originalAspect = true
+        }
         Task {
             for item in items {
                 let isRAW = item.supportedContentTypes.contains { $0.conforms(to: .rawImage) }

@@ -187,10 +187,10 @@ final class LightTableStore: ObservableObject {
                 frameCode: frameCode,
                 capturedAt: capturedAt
             )
-            if let jpeg = finalImg.jpegData(compressionQuality: 0.85) {
-                try? jpeg.write(to: dstURL, options: .atomic)
-            }
+            let jpeg = finalImg.jpegData(compressionQuality: 0.85)
             await MainActor.run {
+                guard self.frames.contains(where: { $0.id == frameId && $0.recipe == recipe }) else { return }
+                if let jpeg { try? jpeg.write(to: dstURL, options: .atomic) }
                 self.thumbnails[frameId] = finalImg
             }
         }

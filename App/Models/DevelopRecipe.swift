@@ -165,6 +165,7 @@ struct DevelopRecipe: Codable, Equatable {
 
     /// Switches film stock while preserving user exposure/WB/crop/gauge and updating stock-authentic defaults.
     mutating func selectFilm(_ stock: FilmStock) {
+        post.neutralBase = false
         filmId = stock.id
         paperId = stock.defaultPaper
         halation = stock.defaultHalation

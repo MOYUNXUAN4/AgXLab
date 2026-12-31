@@ -5,7 +5,7 @@ final class AgXLabTests: XCTestCase {
 
     func testPostLayoutAndPersistence() throws {
         var recipe = DevelopRecipe()
-        XCTAssertEqual(recipe.post.metalValues.count, 147)
+        XCTAssertEqual(recipe.post.metalValues.count, 317)
         XCTAssertEqual(recipe.post.metalValues[29], 0)
         recipe.post.curves[3][2] = 0.7
         recipe.post.mixer[7][2] = -0.4
@@ -19,9 +19,34 @@ final class AgXLabTests: XCTestCase {
         XCTAssertEqual(values[83], 1)
         XCTAssertEqual(values[89], 1)
         XCTAssertEqual(values[91], 2)
+        recipe.post.neutralBase = true
+        recipe.post.spots = [CloneSpot()]
+        XCTAssertEqual(recipe.post.metalValues[147],1)
+        XCTAssertEqual(recipe.post.metalValues[148],1)
+        XCTAssertEqual(recipe.post.metalValues[149],0.5)
         let data = try JSONEncoder().encode(recipe)
         XCTAssertEqual(try JSONDecoder().decode(DevelopRecipe.self, from: data), recipe)
         XCTAssertEqual(try JSONDecoder().decode(DevelopRecipe.self, from: Data("{}".utf8)).post, .neutral)
+    }
+
+    @MainActor
+    func testBatchAndUndo() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LightTableStore(rootURL:directory)
+        var adjusted = DevelopRecipe()
+        adjusted.post.vibrance = 0.25
+        func frame(_ number:Int, _ recipe:DevelopRecipe) -> DarkroomFrame {
+            DarkroomFrame(id:UUID(),capturedAt:Date(),frameNumber:number,originalFilename:"test.heic",isProRAW:false,recipe:recipe)
+        }
+        let a = frame(1,adjusted), b = frame(2,DevelopRecipe()), c = frame(3,DevelopRecipe())
+        store.frames = [a,b,c]
+        store.copyDevelopSettings(from:a.id)
+        store.pasteDevelopSettings(to:[b.id,c.id])
+        XCTAssertEqual(store.frames[1].recipe,adjusted)
+        XCTAssertEqual(store.frames[2].recipe,adjusted)
+        store.undoLastRecipeSync()
+        XCTAssertEqual(store.frames,[a,b,c])
     }
 
     func testCameraBodyFormatsPreserveFilm() {

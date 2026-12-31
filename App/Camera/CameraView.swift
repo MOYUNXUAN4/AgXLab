@@ -136,7 +136,7 @@ struct CameraView: View {
             Button { showStockSheet = true } label: {
                 HStack(spacing:5) {
                     RoundedRectangle(cornerRadius:1).fill(currentStock.accentColor).frame(width:6,height:18)
-                    Text(currentStock.shortCode).font(.system(size:12,weight:.bold,design:.monospaced))
+                    Text(activeRecipe.post.neutralBase ? "中性" : currentStock.shortCode).font(.system(size:12,weight:.bold,design:.monospaced))
                 }
                 .padding(7).background(.black.opacity(0.5),in:RoundedRectangle(cornerRadius:4))
                 .frame(minHeight:44)
@@ -596,7 +596,10 @@ private struct QuickDarkroomSheet: View {
                             HStack(spacing: 8) {
                                 ForEach(store.presets) { preset in
                                     Button {
-                                        recipe = preset.recipe
+                                        var selected = preset.recipe
+                                        selected.post.originalAspect = false
+                                        selected.post.spots = []
+                                        recipe = selected
                                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                     } label: {
                                         VStack(alignment: .leading, spacing: 3) {

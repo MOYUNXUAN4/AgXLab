@@ -266,7 +266,7 @@ final class FilmEngine {
 
         let srcW = source.texture.width
         let srcH = source.texture.height
-        let crop = applyCrop
+        let crop = applyCrop && !recipe.post.originalAspect
             ? Self.cropRect(sourceWidth: srcW, sourceHeight: srcH, aspect: recipe.aspectRatio)
             : SIMD4<Float>(0, 0, 1, 1)
 
@@ -343,7 +343,7 @@ final class FilmEngine {
               let source = loadSourceTexture(url: url, maxDimension: nil) else { return nil }
         let srcW = source.texture.width
         let srcH = source.texture.height
-        let crop = Self.cropRect(sourceWidth: srcW, sourceHeight: srcH, aspect: recipe.aspectRatio)
+        let crop = recipe.post.originalAspect ? SIMD4<Float>(0,0,1,1) : Self.cropRect(sourceWidth: srcW, sourceHeight: srcH, aspect: recipe.aspectRatio)
         let outW = max(1, Int(round(Float(srcW) * crop.z)))
         let outH = max(1, Int(round(Float(srcH) * crop.w)))
 
@@ -416,7 +416,7 @@ final class FilmEngine {
         ) else { return }
 
         let wb = Self.whiteBalanceGains(kelvin: recipe.temperatureK, tint: recipe.tint)
-        let crop = applyCrop
+        let crop = applyCrop && !recipe.post.originalAspect
             ? Self.cropRect(sourceWidth: input.width, sourceHeight: input.height, aspect: recipe.aspectRatio)
             : SIMD4<Float>(0, 0, 1, 1)
 
@@ -504,7 +504,7 @@ final class FilmEngine {
         }
 
         // Pass 2: Physical Optical Halation Scatter scaled by Film Gauge (18mm/35mm/120/4x5)
-        if recipe.halation > 0.001 {
+        if recipe.halation > 0.001 && !recipe.post.neutralBase {
             if let enc = commandBuffer.makeComputeCommandEncoder() {
                 enc.setComputePipelineState(halExtractPSO)
                 enc.setTexture(expTex, index: 0)

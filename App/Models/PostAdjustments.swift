@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 
 struct LocalAdjustment: Codable, Equatable {
     var x: Float = 0.5, y: Float = 0.5, radius: Float = 0.25, feather: Float = 0.6
@@ -9,6 +9,9 @@ struct LocalAdjustment: Codable, Equatable {
 }
 
 struct PostAdjustments: Codable, Equatable {
+    var neutralBase = false
+    var originalAspect = false
+    var spots: [CloneSpot] = []
     var contrast: Float = 0, highlights: Float = 0, shadows: Float = 0, whites: Float = 0, blacks: Float = 0
     var vibrance: Float = 0, saturation: Float = 0, clarity: Float = 0, texture: Float = 0
     var dehaze: Float = 0, vignette: Float = 0, sharpness: Float = 0, noise: Float = 0, colorNoise: Float = 0
@@ -57,6 +60,11 @@ struct PostAdjustments: Codable, Equatable {
         p.append(Float(masks.count))
         for mask in masks { p += mask.values }
         p += Array(repeating: Float.zero, count: (7 - masks.count) * 9)
+        p.append(neutralBase ? 1 : 0)
+        let marks = spots.prefix(24)
+        p.append(Float(marks.count))
+        for mark in marks { p += mark.values }
+        p += Array(repeating: Float.zero, count: (24 - marks.count) * 7)
         return p
     }
 
@@ -64,6 +72,6 @@ struct PostAdjustments: Codable, Equatable {
         curves.count == 4 && curves.allSatisfy { $0.count == 5 } &&
         mixer.count == 8 && mixer.allSatisfy { $0.count == 3 } &&
         grading.count == 3 && grading.allSatisfy { $0.count == 3 } &&
-        (0...2).contains(maskMode) && otherMasks.count <= 7
+        (0...2).contains(maskMode) && otherMasks.count <= 7 && spots.count <= 24
     }
 }

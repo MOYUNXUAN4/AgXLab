@@ -16,6 +16,7 @@ struct DarkroomEditorView: View {
         case effects = "效果"
         case detail = "细节"
         case mask = "蒙版"
+        case clone = "仿制"
         case geometry = "几何"
         case film = "胶卷"
         case paper = "相纸"
@@ -29,6 +30,7 @@ struct DarkroomEditorView: View {
 
     @State private var recipe: DevelopRecipe
     @State private var selectedTab: ToolTab = .light
+    @State private var pickingSource = false
     @State private var undo: [DevelopRecipe] = []
     @State private var redo: [DevelopRecipe] = []
     @State private var restoring = false
@@ -88,6 +90,8 @@ struct DarkroomEditorView: View {
                             .overlay {
                                 if editingMask && !isComparingOriginal {
                                     MaskHandles(post: $recipe.post)
+                                } else if selectedTab == .clone && !isComparingOriginal {
+                                    CloneHandles(post:$recipe.post,pickingSource:pickingSource)
                                 }
                             }
                             .scaleEffect(zoomScale)
@@ -136,7 +140,7 @@ struct DarkroomEditorView: View {
                                 }
                             }
                             .onLongPressGesture(minimumDuration: 0.15, pressing: { pressing in
-                                isComparingOriginal = !editingMask && pressing
+                                isComparingOriginal = !editingMask && selectedTab != .clone && pressing
                             }, perform: {})
                     } else {
                         ProgressView()
@@ -146,7 +150,7 @@ struct DarkroomEditorView: View {
                     // Overlay HUD badges
                     VStack {
                         HStack(spacing: 6) {
-                            Text(isComparingOriginal ? "原片对比" : "\(currentStock.shortCode)")
+                            Text(isComparingOriginal ? "原片对比" : recipe.post.neutralBase ? "中性" : currentStock.shortCode)
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                                 .foregroundStyle(isComparingOriginal ? .black : brass)
                                 .padding(.horizontal, 9)
@@ -180,7 +184,7 @@ struct DarkroomEditorView: View {
                                     .padding(.vertical, 4)
                                     .background(Capsule().fill(Color.black.opacity(0.68)))
                             } else {
-                                Text(editingMask ? "拖动定位蒙版" : "长按画面对比原图")
+                                Text(selectedTab == .clone ? "拖动定位仿制点" : editingMask ? "拖动定位蒙版" : "长按画面对比原图")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.white.opacity(0.5))
                                     .padding(.horizontal, 8)
@@ -190,7 +194,7 @@ struct DarkroomEditorView: View {
                         }
                         .padding(12)
                         Spacer()
-                        if histogram, let image = developedPreview, !editingMask && !isComparingOriginal {
+                        if histogram, let image = developedPreview, !editingMask && selectedTab != .clone && !isComparingOriginal {
                             PreviewHistogram(image:image).frame(maxWidth:.infinity,alignment:.leading).padding(10)
                         }
                     }
@@ -244,7 +248,7 @@ struct DarkroomEditorView: View {
         }
         .onChange(of: selectedTab) { old, new in
             lastChange = .distantPast
-            if old == .mask || new == .mask {
+            if old == .mask || new == .mask || old == .clone || new == .clone {
                 zoomScale = 1
                 lastZoomScale = 1
                 panOffset = .zero
@@ -346,7 +350,7 @@ struct DarkroomEditorView: View {
                 Button {
                     shareFullResJPEG()
                 } label: {
-                    Label("分享冲洗成片", systemImage: "square.and.arrow.up")
+                    Label("分享全分辨率 JPEG", systemImage: "square.and.arrow.up")
                 }
                 Button {
                     exportTIFF16()
@@ -409,6 +413,8 @@ struct DarkroomEditorView: View {
     @ViewBuilder
     private var toolControlsPanel: some View {
         switch selectedTab {
+        case .clone:
+            CloneControls(post:$recipe.post,pickingSource:$pickingSource)
         case .presets:
             VStack(spacing: 10) {
                 HStack {
@@ -479,6 +485,8 @@ struct DarkroomEditorView: View {
 
         case .film:
             VStack(spacing: 8) {
+                Toggle("中性底色 · 跳过胶片和印相", isOn:$recipe.post.neutralBase)
+                    .font(.caption).padding(.horizontal,14)
                 HStack {
                     Text("当前：\(currentStock.name)")
                         .font(.system(size: 11, weight: .semibold))
@@ -711,10 +719,12 @@ struct DarkroomEditorView: View {
         case .frame:
             ScrollView {
                 VStack(spacing: 12) {
+                    Toggle("保留原图比例", isOn:$recipe.post.originalAspect).font(.caption)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                         ForEach(FilmAspectRatio.allCases) { ratio in
-                            let active = recipe.aspectRatio == ratio
+                            let active = !recipe.post.originalAspect && recipe.aspectRatio == ratio
                             Button {
+                                recipe.post.originalAspect = false
                                 recipe.aspectRatio = ratio
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             } label: {
@@ -774,7 +784,7 @@ struct DarkroomEditorView: View {
                     self.decodedSource = source
                     self.originalPreview = source.previewUIImage
                     self.developedPreview = dev
-                    if self.recipe != currentRecipe || self.selectedTab == .mask { self.schedulePreviewRender(for: self.recipe) }
+                    if self.recipe != currentRecipe || self.selectedTab == .mask || self.selectedTab == .clone { self.schedulePreviewRender(for: self.recipe) }
                 }
             }
         }
@@ -783,7 +793,7 @@ struct DarkroomEditorView: View {
     private func schedulePreviewRender(for newRecipe: DevelopRecipe) {
         renderTask?.cancel()
         var preview = newRecipe
-        if selectedTab == .mask {
+        if selectedTab == .mask || selectedTab == .clone {
             preview.showFilmBorder = false
             preview.showDateImprint = false
         }
@@ -850,9 +860,13 @@ struct DarkroomEditorView: View {
                 return ContactSheetRenderer.applyFinishing(to: img, recipe: currentRecipe, frameCode: frameCode, capturedAt: capturedAt)
             }.value
             isExporting = false
-            if let fullImage {
-                shareItems = [fullImage]
-            }
+            if let fullImage, let data = fullImage.jpegData(compressionQuality:0.96) {
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("AgXLab_\(frame.frameCode).jpg")
+                do {
+                    try data.write(to:file,options:.atomic)
+                    shareItems = [file]
+                } catch { showToast("无法写入 JPEG") }
+            } else { showToast("无法导出 JPEG") }
         }
     }
 
@@ -869,8 +883,10 @@ struct DarkroomEditorView: View {
             if let tiffData {
                 let tmp = FileManager.default.temporaryDirectory
                     .appendingPathComponent("AgXLab_\(frame.frameCode)_\(currentStock.id).tiff")
-                try? tiffData.write(to: tmp, options: .atomic)
-                shareItems = [tmp]
+                do {
+                    try tiffData.write(to: tmp, options: .atomic)
+                    shareItems = [tmp]
+                } catch { showToast("无法写入 TIFF") }
             } else {
                 showToast("16-bit TIFF 导出不可用")
             }

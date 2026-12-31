@@ -238,6 +238,20 @@ kernel void agxExpose(
     float2 srcUV = u.cropRect.xy + uv * u.cropRect.zw;
 
     float3 lin = decodeInput(inTex.sample(s, srcUV).rgb, u.isLinearInput);
+    // Source samples use the same inverse projection as the target, before film and grain.
+    float2 gateUV = (float2(gid) + 0.5f) / outputSize;
+    for (int i = 0; i < min(int(p[148]), 24); ++i) {
+        constant float* spot = p + 149 + i * 7;
+        float2 delta = gateUV - float2(spot[0],spot[1]);
+        float radius = max(0.001f,spot[4]);
+        float dist = length(delta * outputSize) / min(outputSize.x, outputSize.y);
+        if (dist >= radius) continue;
+        float2 sampleUV = delta + float2(spot[2],spot[3]);
+        sampleUV = transformUV(sampleUV, outputSize.x / outputSize.y, p);
+        float2 coord = u.cropRect.xy + saturate(sampleUV) * u.cropRect.zw;
+        float3 patch = decodeInput(inTex.sample(s,coord).rgb, u.isLinearInput);
+        lin = mix(lin, patch, spot[6]*(1.0f-smoothstep(radius*(1.0f-max(spot[5],0.001f)),radius,dist)));
+    }
     if (p[7] != 0.0f || p[8] != 0.0f || p[11] != 0.0f || p[12] != 0.0f || p[13] != 0.0f) {
         lin = applyDetail(inTex, s, srcUV, lin, u.isLinearInput, p);
     }
@@ -245,6 +259,10 @@ kernel void agxExpose(
     // White balance & Exposure EV
     lin *= float3(u.wbGainR, u.wbGainG, u.wbGainB) * u.exposureGain;
 
+    if (p[147] != 0.0f) {
+        outExposure.write(float4(lin,1.0f),gid);
+        return;
+    }
     // Project linear scene radiance (supports >1.0 HDR ProRAW stops!) onto film spectral sensitivity
     float3 filmE = float3(
         dot(u.expMatRow0.xyz, lin),
@@ -367,8 +385,8 @@ static inline float3 applyMixer(float3 rgb, constant float* mixer) {
     return lightness + (hueRGB(hue) - 0.5f) * saturation * (1.0f - abs(2.0f * lightness - 1.0f));
 }
 
-static inline float3 applyMask(float3 rgb, float2 uv, constant float* mask) {
-    if (mask[5] == 0.0f && mask[6] == 0.0f) return rgb;
+static inline float2 maskDeltas( float2 uv, constant float* mask) {
+    if (mask[5] == 0.0f && mask[6] == 0.0f) return float2(0.0f);
     float2 offset = uv - float2(mask[0], mask[1]);
     float radius = max(mask[2], 0.01f);
     float feather = max(radius * mask[3], 0.001f);
@@ -380,16 +398,10 @@ static inline float3 applyMask(float3 rgb, float2 uv, constant float* mask) {
         float distance = dot(offset, float2(cos(angle), sin(angle)));
         weight = 1.0f - smoothstep(-0.5f * feather, 0.5f * feather, distance);
     } else {
-        return rgb;
+        return float2(0.0f);
     }
     if (mask[8] != 0.0f) weight = 1.0f - weight;
-    if (weight == 0.0f) return rgb;
-    if (mask[5] != 0.0f) {
-        float3 linear = decodeInput(saturate(rgb), 0) * exp2(mask[5] * weight);
-        rgb = float3(linearToSrgb(linear.r), linearToSrgb(linear.g), linearToSrgb(linear.b));
-    }
-    rgb += (rgb - luminance(rgb)) * mask[6] * weight;
-    return rgb;
+    return float2(mask[5],mask[6])*weight;
 }
 
 static inline float3 applyPostGrade(float3 rgb, float2 uv, constant float* p) {
@@ -425,11 +437,16 @@ static inline float3 applyPostGrade(float3 rgb, float2 uv, constant float* p) {
 
     float edge = smoothstep(0.25f, 0.71f, length(uv - 0.5f));
     rgb *= 1.0f - 0.60f * p[10] * edge;
-    rgb = applyMask(rgb, uv, p + 20);
+    float2 localGrade = maskDeltas(uv, p + 20);
     int maskCount = clamp(int(p[83]), 0, 7);
     for (int i = 0; i < maskCount; i++) {
-        rgb = applyMask(rgb, uv, p + 84 + 9 * i);
+        localGrade += maskDeltas(uv, p + 84 + 9 * i);
     }
+    if (localGrade.x != 0.0f) {
+        float3 exposed = decodeInput(saturate(rgb),0)*exp2(clamp(localGrade.x,-12.0f,12.0f));
+        rgb = float3(linearToSrgb(exposed.r),linearToSrgb(exposed.g),linearToSrgb(exposed.b));
+    }
+    rgb += (rgb-luminance(rgb))*clamp(localGrade.y,-1.0f,2.0f);
     return saturate(rgb);
 }
 
@@ -460,6 +477,12 @@ kernel void agxDevelopAndPrint(
 
     float3 filmE = exposureTex.read(gid).rgb;
 
+    if (p[147] != 0.0f) {
+        float3 base = float3(linearToSrgb(filmE.r),linearToSrgb(filmE.g),linearToSrgb(filmE.b));
+        float2 pos = (float2(gid) + 0.5f) / float2(W,H);
+        outTex.write(float4(applyPostGrade(base,pos,p),1.0f),gid);
+        return;
+    }
     // 1. Physical optical halation reflected from film base BEFORE H&D curve
     if (u.halationStrength > 0.001f) {
         constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
