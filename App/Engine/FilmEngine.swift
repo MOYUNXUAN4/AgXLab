@@ -491,12 +491,14 @@ final class FilmEngine {
             expTex = eT; halA = hA; halB = hB
         }
 
+        let post = recipe.post.metalValues
         // Pass 1: Linearize / Ingest 16-bit Float ProRAW & Expose
         if let enc = commandBuffer.makeComputeCommandEncoder() {
             enc.setComputePipelineState(exposePSO)
             enc.setTexture(input, index: 0)
             enc.setTexture(expTex, index: 1)
             enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
+            post.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 1) }
             dispatch(enc, pso: exposePSO, width: outW, height: outH)
             enc.endEncoding()
         }
@@ -545,6 +547,7 @@ final class FilmEngine {
             enc.setBuffer(pBufs.channelD, offset: 0, index: 7)
             enc.setBuffer(pBufs.baseD, offset: 0, index: 8)
             enc.setBuffer(viewXYZBuf, offset: 0, index: 9)
+            post.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 10) }
             dispatch(enc, pso: developPSO, width: outW, height: outH)
             enc.endEncoding()
         }

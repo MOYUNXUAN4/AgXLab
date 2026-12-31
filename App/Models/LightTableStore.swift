@@ -9,6 +9,9 @@ final class LightTableStore: ObservableObject {
     @Published var frames: [DarkroomFrame] = []
     @Published var thumbnails: [UUID: UIImage] = [:]
     @Published var presets: [DarkroomPreset] = []
+    @Published private(set) var canUndoRecipeSync = false
+    @Published private var copiedRecipe: DevelopRecipe?
+    private var lastRecipeSync: [UUID: DevelopRecipe] = [:]
 
     private let baseURL: URL
     private let originalsURL: URL
@@ -85,9 +88,44 @@ final class LightTableStore: ObservableObject {
     /// Updates a frame's non-destructive recipe and re-renders its Light Table thumbnail.
     func updateRecipe(for frameId: UUID, recipe: DevelopRecipe) {
         guard let idx = frames.firstIndex(where: { $0.id == frameId }) else { return }
+        guard frames[idx].recipe != recipe else { return }
+        lastRecipeSync.removeValue(forKey: frameId)
+        canUndoRecipeSync = !lastRecipeSync.isEmpty
         frames[idx].recipe = recipe
         saveManifest()
         regenerateThumbnail(for: frames[idx])
+    }
+
+    func copyDevelopSettings(from frameId: UUID) {
+        copiedRecipe = frames.first(where: { $0.id == frameId })?.recipe
+    }
+
+    var hasCopiedDevelopSettings: Bool { copiedRecipe != nil }
+
+    func pasteDevelopSettings(to frameIds: Set<UUID>) {
+        guard let copiedRecipe else { return }
+        lastRecipeSync = [:]
+        for idx in frames.indices where frameIds.contains(frames[idx].id) {
+            lastRecipeSync[frames[idx].id] = frames[idx].recipe
+            frames[idx].recipe = copiedRecipe
+            regenerateThumbnail(for: frames[idx])
+        }
+        guard !lastRecipeSync.isEmpty else { return }
+        canUndoRecipeSync = true
+        saveManifest()
+    }
+
+    func undoLastRecipeSync() {
+        guard canUndoRecipeSync else { return }
+        for idx in frames.indices {
+            if let recipe = lastRecipeSync[frames[idx].id] {
+                frames[idx].recipe = recipe
+                regenerateThumbnail(for: frames[idx])
+            }
+        }
+        lastRecipeSync.removeAll()
+        canUndoRecipeSync = false
+        saveManifest()
     }
 
     /// Deletes one or more frames along with their original files and cached thumbnails.

@@ -15,6 +15,7 @@ struct LightTableView: View {
     @State private var selectedIds: Set<UUID> = []
     @State private var isGeneratingSheet = false
     @State private var shareItems: [Any]?
+    @State private var syncConfirmation = false
 
     private let brass = Color(red: 0.92, green: 0.68, blue: 0.28)
     private let columns = [GridItem(.adaptive(minimum: 155), spacing: 12)]
@@ -59,7 +60,7 @@ struct LightTableView: View {
                     Color.black.opacity(0.55).ignoresSafeArea()
                     VStack(spacing: 10) {
                         ProgressView().tint(brass)
-                        Text(isGeneratingSheet ? "正在印制 35mm 接触印相单…" : "正在导入底片…")
+                        Text(isGeneratingSheet ? "正在印制 印样…" : "正在导入底片…")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white)
                     }
@@ -96,6 +97,13 @@ struct LightTableView: View {
                         .foregroundStyle(brass)
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if store.canUndoRecipeSync {
+                        Button("撤销同步") { store.undoLastRecipeSync() }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(brass)
+                    }
+                }
             }
             .onChange(of: pickerItems) { _, newItems in
                 guard !newItems.isEmpty else { return }
@@ -108,6 +116,14 @@ struct LightTableView: View {
                 if let items = shareItems {
                     ShareSheet(items: items)
                 }
+            }
+            .confirmationDialog("覆盖所选 \(selectedIds.count) 张照片的冲洗设置？", isPresented: $syncConfirmation, titleVisibility: .visible) {
+                Button("覆盖并同步", role: .destructive) {
+                    store.pasteDevelopSettings(to: selectedIds)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将粘贴全部配方、画幅和局部蒙版。可撤销最近一次同步。")
             }
         }
     }
@@ -221,9 +237,30 @@ struct LightTableView: View {
     private var selectionActionBar: some View {
         HStack(spacing: 12) {
             Button {
+                if let source = store.frames.first(where: { selectedIds.contains($0.id) }) {
+                    store.copyDevelopSettings(from: source.id)
+                    selectedIds.removeAll()
+                }
+            } label: {
+                Label("复制", systemImage: "doc.on.doc")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(store.hasCopiedDevelopSettings ? brass : .white.opacity(0.55))
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedIds.count != 1)
+            Button {
+                syncConfirmation = true
+            } label: {
+                Label("粘贴", systemImage: "doc.on.clipboard")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(store.hasCopiedDevelopSettings ? brass : .white.opacity(0.55))
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.hasCopiedDevelopSettings)
+            Button {
                 generateContactSheet()
             } label: {
-                Label("35mm 接触印相单 (\(selectedIds.count))", systemImage: "film")
+                Label("印样 (\(selectedIds.count))", systemImage: "film")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.black)
                     .frame(maxWidth: .infinity)

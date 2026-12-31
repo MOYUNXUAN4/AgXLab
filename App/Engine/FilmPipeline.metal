@@ -137,6 +137,85 @@ static inline float gaussianNoise(float2 coord, float seed) {
     return ((n1 + n2 + n3) - 1.5f) * 1.15f;
 }
 
+static inline float luminance(float3 rgb) {
+    return dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+static inline float2 transformUV(float2 uv, float aspect, constant float* p) {
+    float angle = p[14] * 0.0174532925f;
+    float c = cos(angle);
+    float s = sin(angle);
+    float2 rowX = float2(c, -s / aspect);
+    float2 rowY = float2(s * aspect, c);
+    float2 perspective = float2(p[19], p[18]) * 0.55f;
+    float2 center = uv - 0.5f;
+    float2 shift = float2(p[16], p[17]) * 0.30f;
+    // Bound the inverse projection at the four output corners. The positive
+    // denominator makes their extrema bound the entire output rectangle.
+    float2 extent = float2(0.0f);
+    for (int y = -1; y <= 1; y += 2) {
+        for (int x = -1; x <= 1; x += 2) {
+            float2 corner = float2(float(x), float(y)) * 0.5f;
+            float w = 1.0f + dot(corner, perspective);
+            extent = max(extent, abs(float2(dot(corner, rowX), dot(corner, rowY)) / w));
+        }
+    }
+    float2 scale = extent / (0.5f - abs(shift));
+    float fit = max(1.0f, max(scale.x, scale.y));
+    float w = 1.0f + dot(center, perspective);
+    return 0.5f + shift + float2(dot(center, rowX), dot(center, rowY)) / (w * fit * p[15]);
+}
+
+static inline float3 decodeInput(float3 rgb, int isLinear) {
+    return isLinear != 0 ? max(rgb, float3(0.0f))
+        : float3(srgbToLinear(rgb.r), srgbToLinear(rgb.g), srgbToLinear(rgb.b));
+}
+
+static inline float3 neighborhood(
+    texture2d<float, access::sample> tex, sampler s, float2 uv, float2 step,
+    float3 center, int isLinear, float edgeProtection
+) {
+    float3 total = center;
+    float weightSum = 1.0f;
+    float centerY = luminance(center);
+    for (int i = 0; i < 4; i++) {
+        float2 direction = i < 2 ? float2(step.x, 0.0f) : float2(0.0f, step.y);
+        float3 sampleRGB = decodeInput(tex.sample(s, uv + direction * (i % 2 == 0 ? 1.0f : -1.0f)).rgb, isLinear);
+        float delta = (luminance(sampleRGB) - centerY) / (0.06f + centerY);
+        float weight = 1.0f / (1.0f + edgeProtection * delta * delta);
+        total += sampleRGB * weight;
+        weightSum += weight;
+    }
+    return total / weightSum;
+}
+
+static inline float3 applyDetail(
+    texture2d<float, access::sample> tex, sampler s, float2 uv, float3 rgb, int isLinear,
+    constant float* p
+) {
+    float2 pixel = 1.0f / float2(tex.get_width(), tex.get_height());
+    float3 result = rgb;
+    if (p[11] != 0.0f || p[12] != 0.0f || p[13] != 0.0f) {
+        float3 fine = neighborhood(tex, s, uv, pixel, rgb, isLinear, 5.0f);
+        float3 residual = rgb - fine;
+        float fineLuma = luminance(residual);
+        float detail = smoothstep(0.008f, 0.14f, abs(fineLuma) / (0.06f + luminance(rgb)));
+        result += fineLuma * (1.25f * p[11] * detail - p[12] * (0.85f - 0.50f * detail));
+        result -= (residual - fineLuma) * (0.85f * p[13]);
+    }
+    if (p[7] != 0.0f || p[8] != 0.0f) {
+        float3 medium = neighborhood(tex, s, uv, 3.0f * pixel, rgb, isLinear, 2.0f);
+        result += luminance(rgb - medium) * (0.90f * p[8]);
+        if (p[7] != 0.0f) {
+            float2 radius = max(10.0f * pixel, float2(0.005f));
+            float3 broad = neighborhood(tex, s, uv, radius, rgb, isLinear, 0.75f);
+            float midtone = 1.0f - abs(2.0f * sqrt(saturate(luminance(rgb))) - 1.0f);
+            result += luminance(medium - broad) * p[7] * (0.35f + midtone);
+        }
+    }
+    return max(result, float3(0.0f));
+}
+
 // =================================================================================================
 // PASS 1: Linearize scene (or ingest native 16-bit linear float ProRAW!), apply WB + Exposure EV,
 //         and project onto Film Spectral Sensitivity.
@@ -145,18 +224,23 @@ kernel void agxExpose(
     texture2d<float, access::sample> inTex [[texture(0)]],
     texture2d<float, access::write> outExposure [[texture(1)]],
     constant FilmUniforms& u [[buffer(0)]],
+    constant float* p [[buffer(1)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     if (gid.x >= outExposure.get_width() || gid.y >= outExposure.get_height()) return;
 
     constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-    float2 uv = (float2(gid) + 0.5f) / float2(outExposure.get_width(), outExposure.get_height());
+    float2 outputSize = float2(outExposure.get_width(), outExposure.get_height());
+    float2 uv = (float2(gid) + 0.5f) / outputSize;
+    if (p[14] != 0.0f || p[15] > 1.0f || p[16] != 0.0f || p[17] != 0.0f || p[18] != 0.0f || p[19] != 0.0f) {
+        uv = transformUV(uv, outputSize.x / outputSize.y, p);
+    }
     float2 srcUV = u.cropRect.xy + uv * u.cropRect.zw;
 
-    float4 px = inTex.sample(s, srcUV);
-    float3 lin = (u.isLinearInput != 0)
-        ? max(px.rgb, float3(0.0f))
-        : float3(srgbToLinear(px.r), srgbToLinear(px.g), srgbToLinear(px.b));
+    float3 lin = decodeInput(inTex.sample(s, srcUV).rgb, u.isLinearInput);
+    if (p[7] != 0.0f || p[8] != 0.0f || p[11] != 0.0f || p[12] != 0.0f || p[13] != 0.0f) {
+        lin = applyDetail(inTex, s, srcUV, lin, u.isLinearInput, p);
+    }
 
     // White balance & Exposure EV
     lin *= float3(u.wbGainR, u.wbGainG, u.wbGainB) * u.exposureGain;
@@ -240,6 +324,115 @@ kernel void agxHalationBlurV(
     dstTex.write(float4(sum, 1.0f), gid);
 }
 
+static inline float adjustedCurve(float x, constant float* points) {
+    float index = saturate(x) * 4.0f;
+    int i = min(int(index), 3);
+    // Interpolate offsets from the identity so untouched curves are exact.
+    return x + mix(points[i] - float(i) * 0.25f,
+                   points[i + 1] - float(i + 1) * 0.25f, index - float(i));
+}
+
+static inline float3 hueRGB(float hue) {
+    return saturate(abs(fract(hue + float3(0.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f) - 1.0f);
+}
+
+constant float hueCenters[8] = { 0.0f, 0.08333f, 0.16667f, 0.33333f, 0.5f, 0.66667f, 0.76667f, 0.86667f };
+
+static inline float3 applyMixer(float3 rgb, constant float* mixer) {
+    float hi = max(rgb.r, max(rgb.g, rgb.b));
+    float lo = min(rgb.r, min(rgb.g, rgb.b));
+    float chroma = hi - lo;
+    if (chroma <= 1e-5f) return rgb;
+
+    float hue = hi == rgb.r ? (rgb.g - rgb.b) / chroma
+        : (hi == rgb.g ? 2.0f + (rgb.b - rgb.r) / chroma : 4.0f + (rgb.r - rgb.g) / chroma);
+    hue = fract(hue / 6.0f);
+    int band = 0;
+    for (int i = 1; i < 8; i++) {
+        if (hue >= hueCenters[i]) band = i;
+    }
+    int next = (band + 1) % 8;
+    float end = next == 0 ? 1.0f : hueCenters[next];
+    float blend = smoothstep(hueCenters[band], end, hue);
+    float3 a = float3(mixer[band * 3], mixer[band * 3 + 1], mixer[band * 3 + 2]);
+    float3 b = float3(mixer[next * 3], mixer[next * 3 + 1], mixer[next * 3 + 2]);
+    float3 adjustment = mix(a, b, blend) * smoothstep(0.0f, 0.12f, chroma);
+    if (all(adjustment == float3(0.0f))) return rgb;
+
+    float lightness = 0.5f * (hi + lo);
+    float saturation = chroma / max(1e-5f, 1.0f - abs(2.0f * lightness - 1.0f));
+    hue += adjustment.x / 12.0f;
+    saturation = saturate(saturation * (1.0f + adjustment.y));
+    lightness = saturate(lightness + adjustment.z * 0.65f * min(lightness, 1.0f - lightness));
+    return lightness + (hueRGB(hue) - 0.5f) * saturation * (1.0f - abs(2.0f * lightness - 1.0f));
+}
+
+static inline float3 applyMask(float3 rgb, float2 uv, constant float* mask) {
+    if (mask[5] == 0.0f && mask[6] == 0.0f) return rgb;
+    float2 offset = uv - float2(mask[0], mask[1]);
+    float radius = max(mask[2], 0.01f);
+    float feather = max(radius * mask[3], 0.001f);
+    float weight;
+    if (mask[7] == 1.0f) {
+        weight = 1.0f - smoothstep(radius - feather, radius, length(offset));
+    } else if (mask[7] == 2.0f) {
+        float angle = mask[4] * 0.0174532925f;
+        float distance = dot(offset, float2(cos(angle), sin(angle)));
+        weight = 1.0f - smoothstep(-0.5f * feather, 0.5f * feather, distance);
+    } else {
+        return rgb;
+    }
+    if (mask[8] != 0.0f) weight = 1.0f - weight;
+    if (weight == 0.0f) return rgb;
+    if (mask[5] != 0.0f) {
+        float3 linear = decodeInput(saturate(rgb), 0) * exp2(mask[5] * weight);
+        rgb = float3(linearToSrgb(linear.r), linearToSrgb(linear.g), linearToSrgb(linear.b));
+    }
+    rgb += (rgb - luminance(rgb)) * mask[6] * weight;
+    return rgb;
+}
+
+static inline float3 applyPostGrade(float3 rgb, float2 uv, constant float* p) {
+    float y = luminance(rgb);
+    float shadows = 1.0f - smoothstep(0.04f, 0.55f, y);
+    float highlights = smoothstep(0.45f, 0.96f, y);
+    float blacks = 1.0f - smoothstep(0.0f, 0.31f, y);
+    float whites = smoothstep(0.69f, 1.0f, y);
+    float tone = p[0] * (y - 0.5f) * 2.0f * y * (1.0f - y)
+        + p[1] * highlights * 0.23f + p[2] * shadows * 0.23f
+        + p[3] * whites * 0.24f + p[4] * blacks * 0.24f
+        + p[9] * (y - 0.75f) * (0.28f + 0.40f * shadows);
+    rgb += tone;
+
+    float chroma = max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b));
+    rgb += (rgb - luminance(rgb)) * (p[6] + p[5] * 0.85f * (1.0f - saturate(chroma)));
+    rgb = applyMixer(saturate(rgb), p + 50);
+
+    rgb = float3(adjustedCurve(rgb.r, p + 30), adjustedCurve(rgb.g, p + 30), adjustedCurve(rgb.b, p + 30));
+    rgb = float3(adjustedCurve(rgb.r, p + 35), adjustedCurve(rgb.g, p + 40), adjustedCurve(rgb.b, p + 45));
+
+    y = saturate(luminance(rgb));
+    float shadowWeight = 1.0f - smoothstep(0.06f, 0.55f, y);
+    float highlightWeight = smoothstep(0.45f, 0.94f, y);
+    float3 weights = float3(shadowWeight, 1.0f - shadowWeight - highlightWeight, highlightWeight);
+    for (int i = 0; i < 3; i++) {
+        constant float* wheel = p + 74 + 3 * i;
+        if (wheel[1] != 0.0f || wheel[2] != 0.0f) {
+            float3 tint = hueRGB(wheel[0]);
+            rgb += weights[i] * ((tint - luminance(tint)) * wheel[1] * 0.40f + wheel[2] * 0.25f);
+        }
+    }
+
+    float edge = smoothstep(0.25f, 0.71f, length(uv - 0.5f));
+    rgb *= 1.0f - 0.60f * p[10] * edge;
+    rgb = applyMask(rgb, uv, p + 20);
+    int maskCount = clamp(int(p[83]), 0, 7);
+    for (int i = 0; i < maskCount; i++) {
+        rgb = applyMask(rgb, uv, p + 84 + 9 * i);
+    }
+    return saturate(rgb);
+}
+
 // =================================================================================================
 // PASS 3: Full 41-Wavelength Physical Development, DIR Couplers, Silver-Halide Grain,
 //         Enlarger Spectral Printing (Negatives) OR D50 Lightbox Viewing (Slides)
@@ -258,6 +451,7 @@ kernel void agxDevelopAndPrint(
     device const float* paperChannelD [[buffer(7)]],       // 41 * 3
     device const float* paperBaseD [[buffer(8)]],          // 41
     device const float* viewXYZ [[buffer(9)]],             // 3 * 41 row-major
+    constant float* p [[buffer(10)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     uint W = outTex.get_width();
@@ -375,5 +569,9 @@ kernel void agxDevelopAndPrint(
     );
     linRGB = compressPerceptualGamut(linRGB, u.gamutCompress);
     float3 outRGB = float3(linearToSrgb(linRGB.r), linearToSrgb(linRGB.g), linearToSrgb(linRGB.b));
+    if (p[29] != 0.0f) {
+        float2 uv = (float2(gid) + 0.5f) / float2(W, H);
+        outRGB = applyPostGrade(outRGB, uv, p);
+    }
     outTex.write(float4(outRGB, 1.0f), gid);
 }

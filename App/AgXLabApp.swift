@@ -65,7 +65,7 @@ private struct LabInfoView: View {
         NavigationStack {
             List {
                 Section("物理光谱模拟引擎") {
-                    LabeledContent("版本", value: "v1.3.0（经典机身）")
+                    LabeledContent("版本", value: "v1.4.0（经典机身与暗房）")
                     LabeledContent("可见光采样网格", value: "41 波段 · 380–780 nm")
                     LabeledContent("输入精度", value: "16-bit 线性浮点 ProRAW (.rgba16Float)")
                     LabeledContent("内置胶卷乳剂", value: "\(FilmPack.shared.films.count) 款真实胶片")

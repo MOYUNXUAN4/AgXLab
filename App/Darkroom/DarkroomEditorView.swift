@@ -9,10 +9,17 @@ struct DarkroomEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum ToolTab: String, CaseIterable, Identifiable {
-        case presets = "配方"
+        case light = "光线"
+        case curve = "曲线"
+        case mixer = "混色"
+        case grading = "分级"
+        case effects = "效果"
+        case detail = "细节"
+        case mask = "蒙版"
+        case geometry = "几何"
         case film = "胶卷"
         case paper = "相纸"
-        case light = "曝光"
+        case presets = "配方"
         case enlarger = "放大机"
         case optics = "光学"
         case frame = "画幅"
@@ -21,7 +28,13 @@ struct DarkroomEditorView: View {
     }
 
     @State private var recipe: DevelopRecipe
-    @State private var selectedTab: ToolTab = .film
+    @State private var selectedTab: ToolTab = .light
+    @State private var undo: [DevelopRecipe] = []
+    @State private var redo: [DevelopRecipe] = []
+    @State private var restoring = false
+    @State private var lastChange = Date.distantPast
+    @AppStorage("editor.histogram") private var histogram = true
+    private var editingMask: Bool { selectedTab == .mask && recipe.post.maskMode != 0 }
     @State private var showAllStocksSheet = false
     @State private var showSavePresetAlert = false
     @State private var newPresetName = ""
@@ -72,6 +85,11 @@ struct DarkroomEditorView: View {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFit()
+                            .overlay {
+                                if editingMask && !isComparingOriginal {
+                                    MaskHandles(post: $recipe.post)
+                                }
+                            }
                             .scaleEffect(zoomScale)
                             .offset(panOffset)
                             .gesture(
@@ -118,7 +136,7 @@ struct DarkroomEditorView: View {
                                 }
                             }
                             .onLongPressGesture(minimumDuration: 0.15, pressing: { pressing in
-                                isComparingOriginal = pressing
+                                isComparingOriginal = !editingMask && pressing
                             }, perform: {})
                     } else {
                         ProgressView()
@@ -162,7 +180,7 @@ struct DarkroomEditorView: View {
                                     .padding(.vertical, 4)
                                     .background(Capsule().fill(Color.black.opacity(0.68)))
                             } else {
-                                Text("长按画面对比原图")
+                                Text(editingMask ? "拖动定位蒙版" : "长按画面对比原图")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.white.opacity(0.5))
                                     .padding(.horizontal, 8)
@@ -172,7 +190,11 @@ struct DarkroomEditorView: View {
                         }
                         .padding(12)
                         Spacer()
+                        if histogram, let image = developedPreview, !editingMask && !isComparingOriginal {
+                            PreviewHistogram(image:image).frame(maxWidth:.infinity,alignment:.leading).padding(10)
+                        }
                     }
+                    .allowsHitTesting(false)
                 }
                 .clipped()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -181,7 +203,7 @@ struct DarkroomEditorView: View {
                 VStack(spacing: 10) {
                     toolTabsBar
                     toolControlsPanel
-                        .frame(height: 196)
+                        .frame(height: 218)
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 12)
@@ -220,10 +242,32 @@ struct DarkroomEditorView: View {
         .onAppear {
             loadSourceAndRender()
         }
-        .onChange(of: recipe) { _, newRecipe in
+        .onChange(of: selectedTab) { old, new in
+            lastChange = .distantPast
+            if old == .mask || new == .mask {
+                zoomScale = 1
+                lastZoomScale = 1
+                panOffset = .zero
+                lastPanOffset = .zero
+                schedulePreviewRender(for: recipe)
+            }
+        }
+        .onChange(of: recipe) { old, newRecipe in
+            if restoring {
+                restoring = false
+            } else {
+                let now = Date()
+                if now.timeIntervalSince(lastChange) > 0.35 || undo.isEmpty {
+                    undo.append(old)
+                    if undo.count > 80 { undo.removeFirst() }
+                }
+                lastChange = now
+                redo.removeAll()
+            }
             schedulePreviewRender(for: newRecipe)
         }
         .onDisappear {
+            renderTask?.cancel()
             store.updateRecipe(for: frame.id, recipe: recipe)
         }
         .sheet(isPresented: $showAllStocksSheet) {
@@ -266,9 +310,30 @@ struct DarkroomEditorView: View {
 
             Spacer()
 
-            Text("底片 \(frame.frameCode) · \(recipe.filmGauge.shortLabel)")
-                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.8))
+            HStack(spacing: 0) {
+                Button {
+                    if let previous = undo.popLast() {
+                        restoring = true
+                        lastChange = .distantPast
+                        redo.append(recipe)
+                        recipe = previous
+                    }
+                } label: { Image(systemName:"arrow.uturn.backward").frame(width:40,height:36) }
+                .disabled(undo.isEmpty).accessibilityLabel("撤销")
+                Button {
+                    if let next = redo.popLast() {
+                        restoring = true
+                        lastChange = .distantPast
+                        undo.append(recipe)
+                        recipe = next
+                    }
+                } label: { Image(systemName:"arrow.uturn.forward").frame(width:40,height:36) }
+                .disabled(redo.isEmpty).accessibilityLabel("重做")
+                Button { histogram.toggle() } label: {
+                    Image(systemName:"chart.bar.fill").frame(width:40,height:36)
+                        .foregroundStyle(histogram ? brass : .gray)
+                }.accessibilityLabel("RGB 直方图")
+            }.tint(.white)
 
             Spacer()
 
@@ -543,35 +608,10 @@ struct DarkroomEditorView: View {
                 }
             }
 
-        case .light:
-            ScrollView {
-                VStack(spacing: 12) {
-                    MechanicalDialView(
-                        title: "相机曝光补偿",
-                        value: $recipe.exposureEV,
-                        range: -3.0...3.0,
-                        step: 0.1,
-                        defaultValue: 0.0,
-                        formatValue: { String(format: "%+.1f EV", $0) }
-                    )
-                    MechanicalDialView(
-                        title: "色温白平衡 (K)",
-                        value: $recipe.temperatureK,
-                        range: 2500...10000,
-                        step: 100,
-                        defaultValue: 5500,
-                        formatValue: { "\(Int($0)) K" }
-                    )
-                    MechanicalDialView(
-                        title: "绿 / 品红偏色",
-                        value: $recipe.tint,
-                        range: -1.0...1.0,
-                        step: 0.02,
-                        defaultValue: 0.0,
-                        formatValue: { String(format: "%+.2f", $0) }
-                    )
-                }
-                .padding(.horizontal, 16)
+        case .light, .curve, .mixer, .grading, .effects, .detail, .geometry, .mask:
+            VStack(spacing: 0) {
+                if selectedTab == .mask { LayerStrip(post: $recipe.post) }
+                GradingPanel(section: selectedTab.rawValue, recipe: $recipe)
             }
 
         case .enlarger:
@@ -734,6 +774,7 @@ struct DarkroomEditorView: View {
                     self.decodedSource = source
                     self.originalPreview = source.previewUIImage
                     self.developedPreview = dev
+                    if self.recipe != currentRecipe || self.selectedTab == .mask { self.schedulePreviewRender(for: self.recipe) }
                 }
             }
         }
@@ -741,16 +782,22 @@ struct DarkroomEditorView: View {
 
     private func schedulePreviewRender(for newRecipe: DevelopRecipe) {
         renderTask?.cancel()
+        var preview = newRecipe
+        if selectedTab == .mask {
+            preview.showFilmBorder = false
+            preview.showDateImprint = false
+        }
+        let snapshot = preview
         guard let source = decodedSource else { return }
         let frameCode = frame.frameCode
         let date = frame.capturedAt
         renderTask = Task.detached(priority: .userInitiated) {
             try? await Task.sleep(nanoseconds: 35_000_000)
             if Task.isCancelled { return }
-            let dev = renderPreviewSync(source: source, recipe: newRecipe, frameCode: frameCode, date: date)
+            let dev = renderPreviewSync(source: source, recipe: snapshot, frameCode: frameCode, date: date)
             if Task.isCancelled { return }
             await MainActor.run {
-                self.developedPreview = dev
+                if !Task.isCancelled { self.developedPreview = dev }
             }
         }
     }

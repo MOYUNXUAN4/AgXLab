@@ -3,6 +3,27 @@ import XCTest
 
 final class AgXLabTests: XCTestCase {
 
+    func testPostLayoutAndPersistence() throws {
+        var recipe = DevelopRecipe()
+        XCTAssertEqual(recipe.post.metalValues.count, 147)
+        XCTAssertEqual(recipe.post.metalValues[29], 0)
+        recipe.post.curves[3][2] = 0.7
+        recipe.post.mixer[7][2] = -0.4
+        recipe.post.grading[2][2] = 0.6
+        recipe.post.otherMasks = [LocalAdjustment(exposure: 1, mode: 2)]
+        let values = recipe.post.metalValues
+        XCTAssertEqual(values[29], 1)
+        XCTAssertEqual(values[47], 0.7)
+        XCTAssertEqual(values[73], -0.4)
+        XCTAssertEqual(values[82], 0.6)
+        XCTAssertEqual(values[83], 1)
+        XCTAssertEqual(values[89], 1)
+        XCTAssertEqual(values[91], 2)
+        let data = try JSONEncoder().encode(recipe)
+        XCTAssertEqual(try JSONDecoder().decode(DevelopRecipe.self, from: data), recipe)
+        XCTAssertEqual(try JSONDecoder().decode(DevelopRecipe.self, from: Data("{}".utf8)).post, .neutral)
+    }
+
     func testCameraBodyFormatsPreserveFilm() {
         var recipe = DevelopRecipe()
         let stock = recipe.filmId
@@ -223,5 +244,14 @@ final class AgXLabTests: XCTestCase {
         let out = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 240, applyCrop: true)
         XCTAssertNotNil(out)
         XCTAssertEqual(Int(out?.size.width ?? 0), 240)
+        recipe.post.blacks = 0.4
+        recipe.post.whites = -0.6
+        recipe.post.curves[1] = [0.2,0.3,0.4,0.5,0.6]
+        recipe.post.sharpness = 0.5
+        recipe.post.straighten = 12
+        recipe.post.activeMask = LocalAdjustment(exposure: -1, mode: 1)
+        let edited = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 240, applyCrop: true)
+        XCTAssertNotNil(edited)
+        XCTAssertNotEqual(edited?.pngData(), out?.pngData())
     }
 }

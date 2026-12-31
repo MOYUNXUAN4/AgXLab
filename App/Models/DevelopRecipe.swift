@@ -123,11 +123,16 @@ struct DevelopRecipe: Codable, Equatable {
     var showDateImprint: Bool = false
     var showFilmBorder: Bool = false
 
+    var post = PostAdjustments()
+
     init() {}
 
     /// Backward-compatible Codable decoding so saved v1.0 / v1.1 frames decode seamlessly.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let restored = try? c.decode(PostAdjustments.self, forKey: .post), restored.validLayout {
+            post = restored
+        }
         filmId = try c.decodeIfPresent(String.self, forKey: .filmId) ?? "kodak_portra_400"
         paperId = try c.decodeIfPresent(String.self, forKey: .paperId) ?? "kodak_portra_endura"
         exposureEV = try c.decodeIfPresent(Float.self, forKey: .exposureEV) ?? 0.0
