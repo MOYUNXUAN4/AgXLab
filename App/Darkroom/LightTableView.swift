@@ -113,13 +113,6 @@ struct LightTableView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Toggle("中性导入 · 原比例无胶片",isOn:$neutralImport)
-                        if !store.frames.isEmpty {
-                            Button(role: .destructive) {
-                                confirmDeletion(ids: Set(store.frames.map(\.id)), all: true)
-                            } label: {
-                                Label("删除全部底片", systemImage: "trash")
-                            }
-                        }
                     } label: {
                         Image(systemName:neutralImport ? "circle.lefthalf.filled" : "film")
                     }
@@ -200,7 +193,16 @@ struct LightTableView: View {
     private var storageSummary: some View {
         let usage = store.storageBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
         return HStack {
-            Text("\(store.frames.count) 张底片")
+            if isSelectionMode {
+                Button(selectedIds.count == store.frames.count ? "取消全选" : "全选") {
+                    selectedIds = selectedIds.count == store.frames.count ? [] : Set(store.frames.map(\.id))
+                }
+                .foregroundStyle(brass)
+                .disabled(isBusy)
+                Text("已选 \(selectedIds.count) 张")
+            } else {
+                Text("\(store.frames.count) 张底片")
+            }
             Spacer()
             Label(usage.map { "底片与预览占用 \($0)" } ?? "正在统计存储空间…", systemImage: "internaldrive")
         }
@@ -356,7 +358,7 @@ struct LightTableView: View {
             .buttonStyle(.plain)
 
             Button(role: .destructive) {
-                confirmDeletion(ids: selectedIds, all: false)
+                confirmDeletion(ids: selectedIds, all: selectedIds.count == store.frames.count)
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 15, weight: .bold))
@@ -422,23 +424,40 @@ struct LightTableView: View {
     }
 
     private func generateContactSheet() {
-        let chosen = store.frames.filter { selectedIds.contains($0.id) }.reversed()
-        guard !chosen.isEmpty else { return }
+        let chosen = Array(store.frames.filter { selectedIds.contains($0.id) }.reversed())
+        guard !chosen.isEmpty, !isBusy else { return }
         isGeneratingSheet = true
+        let files = chosen.map { store.originalURL(for: $0) }
         Task {
-            var pairs: [(frame: DarkroomFrame, image: UIImage)] = []
-            for frame in chosen {
-                let url = store.originalURL(for: frame)
-                let rec = frame.recipe
-                if let img = await Task.detached(priority: .userInitiated, operation: {
-                    FilmEngine.shared.developFile(url: url, recipe: rec, maxDimension: 900, applyCrop: true)
-                }).value {
-                    pairs.append((frame, img))
+            let pages = await Task.detached(priority: .userInitiated) { () -> [URL] in
+                let session = UUID().uuidString
+                var result = [URL]()
+                for start in stride(from: 0, to: chosen.count, by: 16) {
+                    let page: URL? = autoreleasepool {
+                        var pairs: [(frame: DarkroomFrame, image: UIImage)] = []
+                        for i in start..<min(start + 16, chosen.count) {
+                            guard let image = FilmEngine.shared.developFile(
+                                url: files[i], recipe: chosen[i].recipe, maxDimension: 900, applyCrop: true
+                            ) else { return nil }
+                            pairs.append((chosen[i], image))
+                        }
+                        let number = start / 16 + 1
+                        let sheet = ContactSheetRenderer.renderContactSheet(items: pairs, rollTitle: String(format: "ROLL %02d", number))
+                        let url = FileManager.default.temporaryDirectory.appendingPathComponent("AgXLab-\(session)-\(number).jpg")
+                        do {
+                            guard let jpeg = sheet.jpegData(compressionQuality: 0.96) else { return nil }
+                            try jpeg.write(to: url, options: .atomic)
+                            return url
+                        } catch { return nil }
+                    }
+                    guard let page else { return [] }
+                    result.append(page)
                 }
-            }
-            let sheet = ContactSheetRenderer.renderContactSheet(items: pairs)
+                return result
+            }.value
             isGeneratingSheet = false
-            shareItems = [sheet]
+            if pages.isEmpty { operationMessage = "印样生成失败，请检查底片和可用空间。" }
+            else { shareItems = pages }
         }
     }
 }
