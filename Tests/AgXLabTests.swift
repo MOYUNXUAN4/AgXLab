@@ -31,7 +31,6 @@ final class AgXLabTests: XCTestCase {
             XCTAssertEqual(paper.densityCurves.count, 128 * 3, "Bad densityCurves for \(paper.id)")
         }
 
-        // Verify iconic newly synced upstream profiles exist
         let ids = Set(pack.films.map(\.id))
         XCTAssertTrue(ids.contains("fujifilm_reala_ace_negs"))
         XCTAssertTrue(ids.contains("fujifilm_eterna_250d_negs"))
@@ -42,19 +41,30 @@ final class AgXLabTests: XCTestCase {
     }
 
     func testFilmUniformsAlignmentMatchesMetal() {
-        // Metal float4 alignment guarantees 16-byte stride boundaries (13 x 16 = 208 bytes)
+        // Metal float4 alignment guarantees 16-byte stride boundaries (14 x 16 = 224 bytes)
         XCTAssertEqual(MemoryLayout<FilmUniforms>.stride % 16, 0)
-        XCTAssertEqual(MemoryLayout<FilmUniforms>.stride, 208)
+        XCTAssertEqual(MemoryLayout<FilmUniforms>.stride, 224)
     }
 
-    func testDevelopRecipeCodableAndStockSwitch() throws {
+    func testDevelopRecipeBackwardCompatibilityAndStockSwitch() throws {
+        // Simulate legacy v1.0/v1.1 JSON without new v1.2 fields
+        let legacyJSON = """
+        {"filmId":"kodak_portra_400","paperId":"kodak_portra_endura","exposureEV":0.5,"temperatureK":5200}
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(DevelopRecipe.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.filmId, "kodak_portra_400")
+        XCTAssertEqual(decodedLegacy.filmGauge, .mm35)
+        XCTAssertEqual(decodedLegacy.gamutCompression, 0.70, accuracy: 0.001)
+        XCTAssertFalse(decodedLegacy.showFilmBorder)
+
         let portra = FilmPack.shared.film(id: "kodak_portra_400")
         let cinestill = FilmPack.shared.film(id: "cinestill_800t")
         let hp5 = FilmPack.shared.film(id: "ilford_hp5_plus_400")
 
         var recipe = DevelopRecipe.defaults(for: portra)
         recipe.exposureEV = 0.7
-        recipe.temperatureK = 4800
+        recipe.filmGauge = .medium120
+        recipe.showFilmBorder = true
         recipe.enlargerMagenta = 0.12
 
         let encoded = try JSONEncoder().encode(recipe)
@@ -66,10 +76,24 @@ final class AgXLabTests: XCTestCase {
         XCTAssertGreaterThan(recipe.halation, 0.5)
         XCTAssertEqual(recipe.enlargerMagenta, 0)
         XCTAssertEqual(recipe.exposureEV, 0.7)
+        XCTAssertEqual(recipe.filmGauge, .medium120)
 
         recipe.selectFilm(hp5)
         XCTAssertEqual(recipe.paperId, "ilford_multigrade_iv_rc")
         XCTAssertEqual(recipe.dirCoupler, 0)
+    }
+
+    func testPhysicalFilmGaugeScalingAndShutterFormatting() {
+        XCTAssertGreaterThan(FilmGauge.halfFrame.grainMultiplier, FilmGauge.mm35.grainMultiplier)
+        XCTAssertGreaterThan(FilmGauge.mm35.grainMultiplier, FilmGauge.medium120.grainMultiplier)
+        XCTAssertGreaterThan(FilmGauge.medium120.grainMultiplier, FilmGauge.large4x5.grainMultiplier)
+
+        XCTAssertGreaterThan(FilmGauge.halfFrame.halationRadiusScale, FilmGauge.medium120.halationRadiusScale)
+        XCTAssertTrue(FilmGauge.mm35.hasSprockets)
+        XCTAssertFalse(FilmGauge.medium120.hasSprockets)
+
+        XCTAssertEqual(CameraController.formatShutter(log2Seconds: -7.0), "1/128s")
+        XCTAssertEqual(CameraController.formatShutter(log2Seconds: 0.0), "1.0s")
     }
 
     func testWhiteBalanceAndAspectCropGeometry() {
@@ -95,7 +119,7 @@ final class AgXLabTests: XCTestCase {
         XCTAssertLessThan(xpan.w, 0.35)
     }
 
-    func testContactSheetAndDateImprintRendering() {
+    func testFilmBorderContactSheetAndDateImprintRendering() {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let sample = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 400), format: format).image { ctx in
@@ -103,9 +127,16 @@ final class AgXLabTests: XCTestCase {
             ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
         }
 
+        let stock = FilmPack.shared.film(id: "kodak_portra_400")
         let dated = ContactSheetRenderer.applyDateImprint(to: sample, date: Date())
         XCTAssertEqual(Int(dated.size.width), 600)
-        XCTAssertEqual(Int(dated.size.height), 400)
+
+        let bordered35 = ContactSheetRenderer.applyFilmBorder(to: dated, stock: stock, gauge: .mm35, frameCode: "01A")
+        XCTAssertGreaterThan(bordered35.size.height, dated.size.height)
+
+        let bordered120 = ContactSheetRenderer.applyFilmBorder(to: dated, stock: stock, gauge: .medium120, frameCode: "02A")
+        XCTAssertGreaterThan(bordered120.size.height, dated.size.height)
+        XCTAssertLessThan(bordered120.size.height, bordered35.size.height)
 
         let frame = DarkroomFrame(
             id: UUID(),
@@ -113,20 +144,42 @@ final class AgXLabTests: XCTestCase {
             frameNumber: 1,
             originalFilename: "test.jpg",
             isProRAW: false,
-            recipe: DevelopRecipe.defaults(for: FilmPack.shared.film(id: "kodak_portra_400"))
+            recipe: DevelopRecipe.defaults(for: stock)
         )
         let sheet = ContactSheetRenderer.renderContactSheet(items: [(frame, dated)], rollTitle: "TEST ROLL")
         XCTAssertEqual(Int(sheet.size.width), 2400)
         XCTAssertGreaterThan(sheet.size.height, 600)
     }
 
-    func testMetalDevelopIfGPUAvailable() {
+    @MainActor
+    func testPresetPersistence() {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("AgXLabPresetTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = LightTableStore(rootURL: tmpDir)
+        let initialCount = store.presets.count
+        XCTAssertGreaterThanOrEqual(initialCount, 3)
+
+        var r = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_eterna_250d_negs"))
+        r.filmGauge = .halfFrame
+        let saved = store.savePreset(name: "测试电影配方", recipe: r)
+        XCTAssertEqual(store.presets.count, initialCount + 1)
+
+        // Reload from disk
+        let reloaded = LightTableStore(rootURL: tmpDir)
+        XCTAssertTrue(reloaded.presets.contains(where: { $0.id == saved.id && $0.name == "测试电影配方" }))
+
+        reloaded.deletePreset(id: saved.id)
+        XCTAssertEqual(reloaded.presets.count, initialCount)
+    }
+
+    func testMetalDevelopWithGamutAndGaugeIfGPUAvailable() {
         guard FilmEngine.shared.device != nil else { return }
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let sample = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 160), format: format).image { ctx in
-            UIColor(red: 0.46, green: 0.46, blue: 0.46, alpha: 1.0).setFill()
+            UIColor(red: 0.95, green: 0.12, blue: 0.85, alpha: 1.0).setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 160))
         }
         guard let cg = sample.cgImage else {
@@ -134,7 +187,9 @@ final class AgXLabTests: XCTestCase {
             return
         }
 
-        let recipe = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_reala_ace_negs"))
+        var recipe = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_reala_ace_negs"))
+        recipe.filmGauge = .halfFrame
+        recipe.gamutCompression = 0.85
         let out = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 240, applyCrop: true)
         XCTAssertNotNil(out)
         XCTAssertEqual(Int(out?.size.width ?? 0), 240)

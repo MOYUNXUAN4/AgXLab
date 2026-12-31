@@ -7,7 +7,7 @@ import MetalKit
 import simd
 import UIKit
 
-/// Swift mirror of Metal's `FilmUniforms` struct — exact 16-byte SIMD alignment.
+/// Swift mirror of Metal's `FilmUniforms` struct — exact 16-byte SIMD alignment (14 * 16 = 224 bytes).
 struct FilmUniforms {
     var exposureGain: Float = 1
     var wbGainR: Float = 1
@@ -45,6 +45,18 @@ struct FilmUniforms {
     var xyzToSRGBRow2: SIMD4<Float> = .zero
 
     var cropRect: SIMD4<Float> = SIMD4(0, 0, 1, 1)
+
+    var halationRadiusScale: Float = 1.0
+    var gamutCompress: Float = 0.70
+    var reserved0: Float = 0.0
+    var reserved1: Float = 0.0
+}
+
+/// Decoded source texture ready for Metal spectral processing (16-bit linear float for ProRAW DNG, 8-bit sRGB for HEIF/JPEG).
+struct DecodedSourceTexture {
+    let texture: MTLTexture
+    let isLinearFloat: Bool
+    let previewUIImage: UIImage?
 }
 
 /// Real-time & full-resolution Apple Metal GPU physical film simulation engine.
@@ -61,11 +73,11 @@ final class FilmEngine {
 
     private var textureCache: CVMetalTextureCache?
     private let ciContext: CIContext
+    private let linearSRGB = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+    private let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    // Shared static spectral buffer
     private let viewXYZBuf: MTLBuffer?
 
-    // Cached per-stock / per-paper GPU buffers
     private struct FilmBuffers {
         let curves: MTLBuffer
         let channelD: MTLBuffer
@@ -81,7 +93,6 @@ final class FilmEngine {
     private var paperBufCache: [String: PaperBuffers] = [:]
     private let lock = NSLock()
 
-    // Reusable intermediate textures for live preview
     private var liveExpTex: MTLTexture?
     private var liveHalA: MTLTexture?
     private var liveHalB: MTLTexture?
@@ -91,7 +102,13 @@ final class FilmEngine {
         self.device = dev
         self.queue = dev?.makeCommandQueue()
         if let dev {
-            self.ciContext = CIContext(mtlDevice: dev, options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!])
+            self.ciContext = CIContext(
+                mtlDevice: dev,
+                options: [
+                    .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+                    .workingFormat: CIFormat.RGBAh
+                ]
+            )
             CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &textureCache)
             let lib = dev.makeDefaultLibrary()
             self.exposePSO = lib?.makeFunction(name: "agxExpose").flatMap { try? dev.makeComputePipelineState(function: $0) }
@@ -115,8 +132,7 @@ final class FilmEngine {
     /// Computes linear RGB white balance multipliers from Kelvin temperature (5500K neutral) and tint.
     static func whiteBalanceGains(kelvin: Float, tint: Float) -> SIMD3<Float> {
         let clampedK = max(2500, min(10000, kelvin))
-        // Smooth Tanner/Planckian chromaticity relative to 5500K neutral daylight
-        let tNorm = (clampedK - 5500.0) / 4500.0 // negative = cooler/tungsten, positive = warmer
+        let tNorm = (clampedK - 5500.0) / 4500.0
         let r = exp(tNorm * 0.42 + tint * 0.08)
         let g = exp(-tint * 0.16)
         let b = exp(-tNorm * 0.48 + tint * 0.08)
@@ -130,7 +146,6 @@ final class FilmEngine {
         let srcRatio = Double(sourceWidth) / Double(sourceHeight)
         let target: Double
         if aspect == .xpan {
-            // Classic Hasselblad XPan panoramic strip always stays wide 65:24
             target = aspect.landscapeRatio
         } else {
             target = sourceWidth >= sourceHeight ? aspect.landscapeRatio : (1.0 / aspect.landscapeRatio)
@@ -175,39 +190,105 @@ final class FilmEngine {
         )
     }
 
-    /// Develops a UIImage (HEIF/JPEG/ProRAW decoded CGImage) through the full Metal spectral pipeline.
-    func develop(
-        image: CGImage,
+    /// Loads a file URL directly into a GPU texture:
+    /// - Apple ProRAW `.dng` files decode via `CIRAWFilter` straight into **16-bit linear float (`.rgba16Float`)**
+    ///   preserving full extended dynamic range (3-4+ stops of highlight headroom!) without any 8-bit truncation.
+    /// - Standard HEIF/JPEG files load upright into `.rgba8Unorm`.
+    func loadSourceTexture(url: URL, maxDimension: Int? = nil) -> DecodedSourceTexture? {
+        guard let device, let queue else { return nil }
+        let isDNG = url.pathExtension.lowercased() == "dng"
+
+        if isDNG, let rawFilter = CIRAWFilter(imageURL: url) {
+            rawFilter.boostAmount = 0.0
+            rawFilter.boostShadowAmount = 0.0
+            rawFilter.isDraftModeEnabled = false
+            rawFilter.extendedDynamicRangeAmount = 1.0
+            if var ciRaw = rawFilter.outputImage {
+                let origExtent = ciRaw.extent
+                if let maxDim = maxDimension, max(origExtent.width, origExtent.height) > CGFloat(maxDim) {
+                    let scale = CGFloat(maxDim) / max(origExtent.width, origExtent.height)
+                    ciRaw = ciRaw.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                }
+                let extent = ciRaw.extent.integral
+                let w = max(1, Int(extent.width))
+                let h = max(1, Int(extent.height))
+
+                // Normalize origin to (0,0) and flip vertically so CoreImage bottom-left matches Metal top-left
+                let normalized = ciRaw
+                    .transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+                    .transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h)))
+
+                if let floatTex = makeStorageTexture(width: w, height: h, format: .rgba16Float, device: device),
+                   let cb = queue.makeCommandBuffer() {
+                    ciContext.render(
+                        normalized,
+                        to: floatTex,
+                        commandBuffer: cb,
+                        bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                        colorSpace: linearSRGB
+                    )
+                    cb.commit()
+                    cb.waitUntilCompleted()
+
+                    // Create a tone-mapped sRGB preview for "Hold to Compare Original"
+                    let origPreview: UIImage?
+                    if let cgPreview = ciContext.createCGImage(
+                        ciRaw.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y)),
+                        from: CGRect(x: 0, y: 0, width: w, height: h),
+                        format: .RGBA8,
+                        colorSpace: srgbSpace
+                    ) {
+                        origPreview = UIImage(cgImage: cgPreview)
+                    } else {
+                        origPreview = nil
+                    }
+                    return DecodedSourceTexture(texture: floatTex, isLinearFloat: true, previewUIImage: origPreview)
+                }
+            }
+        }
+
+        // Standard HEIF / JPEG path (or DNG fallback if CIRAWFilter unavailable on Simulator)
+        guard let cg = loadSourceCGImage(url: url),
+              let tex = makeTexture(from: cg, device: device) else {
+            return nil
+        }
+        return DecodedSourceTexture(texture: tex, isLinearFloat: false, previewUIImage: UIImage(cgImage: cg))
+    }
+
+    /// Develops an already-decoded GPU texture (including 16-bit linear float ProRAW!) through Metal.
+    func developTexture(
+        _ source: DecodedSourceTexture,
         recipe: DevelopRecipe,
         maxDimension: Int? = nil,
         applyCrop: Bool = true
     ) -> UIImage? {
-        guard let device, let queue else { return UIImage(cgImage: image) }
+        guard let device, let queue else { return source.previewUIImage }
 
+        let srcW = source.texture.width
+        let srcH = source.texture.height
         let crop = applyCrop
-            ? Self.cropRect(sourceWidth: image.width, sourceHeight: image.height, aspect: recipe.aspectRatio)
+            ? Self.cropRect(sourceWidth: srcW, sourceHeight: srcH, aspect: recipe.aspectRatio)
             : SIMD4<Float>(0, 0, 1, 1)
 
-        var outW = max(1, Int(round(Float(image.width) * crop.z)))
-        var outH = max(1, Int(round(Float(image.height) * crop.w)))
+        var outW = max(1, Int(round(Float(srcW) * crop.z)))
+        var outH = max(1, Int(round(Float(srcH) * crop.w)))
         if let maxDim = maxDimension, max(outW, outH) > maxDim {
             let scale = Double(maxDim) / Double(max(outW, outH))
             outW = max(1, Int(round(Double(outW) * scale)))
             outH = max(1, Int(round(Double(outH) * scale)))
         }
 
-        guard let inTex = makeTexture(from: image, device: device),
-              let outTex = makeStorageTexture(width: outW, height: outH, format: .rgba8Unorm, device: device),
+        guard let outTex = makeStorageTexture(width: outW, height: outH, format: .rgba8Unorm, device: device),
               let cb = queue.makeCommandBuffer() else {
-            return UIImage(cgImage: image)
+            return source.previewUIImage
         }
 
         encodePipeline(
-            input: inTex,
+            input: source.texture,
             output: outTex,
             commandBuffer: cb,
             recipe: recipe,
-            isLinearInput: false,
+            isLinearInput: source.isLinearFloat,
             applyCrop: applyCrop,
             grainSeed: 1.0,
             useLivePool: false
@@ -218,7 +299,21 @@ final class FilmEngine {
         return makeUIImage(from: outTex)
     }
 
-    /// Loads an upright CGImage from either a ProRAW `.dng` (via CoreImage RAW decoder) or standard image file.
+    /// Develops a CGImage through the full Metal spectral pipeline.
+    func develop(
+        image: CGImage,
+        recipe: DevelopRecipe,
+        maxDimension: Int? = nil,
+        applyCrop: Bool = true
+    ) -> UIImage? {
+        guard let device, let tex = makeTexture(from: image, device: device) else {
+            return UIImage(cgImage: image)
+        }
+        let decoded = DecodedSourceTexture(texture: tex, isLinearFloat: false, previewUIImage: UIImage(cgImage: image))
+        return developTexture(decoded, recipe: recipe, maxDimension: maxDimension, applyCrop: applyCrop)
+    }
+
+    /// Loads an upright CGImage fallback from either a `.dng` or standard image file.
     func loadSourceCGImage(url: URL) -> CGImage? {
         let isDNG = url.pathExtension.lowercased() == "dng"
         if isDNG, let ciRaw = CIFilter(imageURL: url, options: nil)?.outputImage,
@@ -228,35 +323,39 @@ final class FilmEngine {
         return UIImage(contentsOfFile: url.path)?.normalizedOrientation().cgImage
     }
 
-    /// Develops a ProRAW DNG or file URL via CoreImage RAW decoder into linear floating-point space
-    /// before entering the Metal physical film pipeline — preserving full 12/14-bit highlight latitude!
+    /// Develops a ProRAW DNG (native 16-bit linear float!) or HEIF/JPEG file URL.
     func developFile(
         url: URL,
         recipe: DevelopRecipe,
         maxDimension: Int? = nil,
         applyCrop: Bool = true
     ) -> UIImage? {
+        if let decoded = loadSourceTexture(url: url, maxDimension: maxDimension) {
+            return developTexture(decoded, recipe: recipe, maxDimension: maxDimension, applyCrop: applyCrop)
+        }
         guard let cg = loadSourceCGImage(url: url) else { return nil }
         return develop(image: cg, recipe: recipe, maxDimension: maxDimension, applyCrop: applyCrop)
     }
 
-    /// Exports developed image as 16-bit uncompressed TIFF Data for archival / Lightroom workflows.
-    func exportTIFF16(image: CGImage, recipe: DevelopRecipe) -> Data? {
-        guard let device, let queue else { return nil }
-        let crop = Self.cropRect(sourceWidth: image.width, sourceHeight: image.height, aspect: recipe.aspectRatio)
-        let outW = max(1, Int(round(Float(image.width) * crop.z)))
-        let outH = max(1, Int(round(Float(image.height) * crop.w)))
+    /// End-to-end 16-bit ProRAW float -> 16-bit uncompressed archival TIFF export (zero 8-bit loss!).
+    func exportTIFF16(url: URL, recipe: DevelopRecipe) -> Data? {
+        guard let device, let queue,
+              let source = loadSourceTexture(url: url, maxDimension: nil) else { return nil }
+        let srcW = source.texture.width
+        let srcH = source.texture.height
+        let crop = Self.cropRect(sourceWidth: srcW, sourceHeight: srcH, aspect: recipe.aspectRatio)
+        let outW = max(1, Int(round(Float(srcW) * crop.z)))
+        let outH = max(1, Int(round(Float(srcH) * crop.w)))
 
-        guard let inTex = makeTexture(from: image, device: device),
-              let outTex = makeStorageTexture(width: outW, height: outH, format: .rgba16Unorm, device: device),
+        guard let outTex = makeStorageTexture(width: outW, height: outH, format: .rgba16Unorm, device: device),
               let cb = queue.makeCommandBuffer() else { return nil }
 
         encodePipeline(
-            input: inTex,
+            input: source.texture,
             output: outTex,
             commandBuffer: cb,
             recipe: recipe,
-            isLinearInput: false,
+            isLinearInput: source.isLinearFloat,
             applyCrop: true,
             grainSeed: 1.0,
             useLivePool: false
@@ -264,14 +363,14 @@ final class FilmEngine {
         cb.commit()
         cb.waitUntilCompleted()
 
-        guard let ciImg = CIImage(mtlTexture: outTex, options: [.colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!]) else {
+        guard let ciImg = CIImage(mtlTexture: outTex, options: [.colorSpace: srgbSpace]) else {
             return nil
         }
         let flipped = ciImg.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -ciImg.extent.height))
         return ciContext.tiffRepresentation(
             of: flipped,
             format: .RGBA16,
-            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+            colorSpace: srgbSpace,
             options: [:]
         )
     }
@@ -300,7 +399,6 @@ final class FilmEngine {
         guard let fBufs = buffers(for: film, device: device),
               let pBufs = buffers(for: paper, device: device) else { return }
 
-        // Precompute enlargerFiltered[41] = enlargerSPD[w] * 10^(-(c*dC + m*dM + y*dY))
         let totalC = max(0, cal.cmy[0] + recipe.enlargerCyan)
         let totalM = max(0, cal.cmy[1] + recipe.enlargerMagenta)
         let totalY = max(0, cal.cmy[2] + recipe.enlargerYellow)
@@ -335,6 +433,7 @@ final class FilmEngine {
         let x2s = pack.xyzToSRGB
         let outW = output.width
         let outH = output.height
+        let gauge = recipe.filmGauge
 
         var uniforms = FilmUniforms(
             exposureGain: pow(2.0, recipe.exposureEV),
@@ -351,20 +450,24 @@ final class FilmEngine {
             isBW: film.isBW ? 1 : 0,
             isLinearInput: isLinearInput ? 1 : 0,
             halationStrength: recipe.halation,
-            grainStrength: recipe.grain,
+            grainStrength: recipe.grain * gauge.grainMultiplier,
             paperLogEMin: paper.logEMin,
             paperLogEMax: paper.logEMax,
             printExpOffset: cal.printExpOffset + recipe.printExposureEV * 0.30103,
             paperContrast: recipe.paperContrast,
             dirStrength: recipe.dirCoupler,
-            grainScale: max(0.75, Float(max(outW, outH)) / 1400.0),
+            grainScale: max(0.55, (Float(max(outW, outH)) / 1400.0) * gauge.grainSizeScale),
             grainSeed: grainSeed,
             halationThreshold: film.antihalation == "no" ? 0.55 : 0.72,
             whiteAdapt: adapt,
             xyzToSRGBRow0: SIMD4(x2s[0], x2s[1], x2s[2], 0),
             xyzToSRGBRow1: SIMD4(x2s[3], x2s[4], x2s[5], 0),
             xyzToSRGBRow2: SIMD4(x2s[6], x2s[7], x2s[8], 0),
-            cropRect: crop
+            cropRect: crop,
+            halationRadiusScale: gauge.halationRadiusScale,
+            gamutCompress: recipe.gamutCompression,
+            reserved0: 0,
+            reserved1: 0
         )
 
         let halW = max(16, outW / 4)
@@ -388,7 +491,7 @@ final class FilmEngine {
             expTex = eT; halA = hA; halB = hB
         }
 
-        // Pass 1: Linearize & Expose
+        // Pass 1: Linearize / Ingest 16-bit Float ProRAW & Expose
         if let enc = commandBuffer.makeComputeCommandEncoder() {
             enc.setComputePipelineState(exposePSO)
             enc.setTexture(input, index: 0)
@@ -398,7 +501,7 @@ final class FilmEngine {
             enc.endEncoding()
         }
 
-        // Pass 2: Physical Optical Halation Scatter (quarter-res separable Gaussian)
+        // Pass 2: Physical Optical Halation Scatter scaled by Film Gauge (18mm/35mm/120/4x5)
         if recipe.halation > 0.001 {
             if let enc = commandBuffer.makeComputeCommandEncoder() {
                 enc.setComputePipelineState(halExtractPSO)
@@ -412,6 +515,7 @@ final class FilmEngine {
                 enc.setComputePipelineState(halBlurHPSO)
                 enc.setTexture(halA, index: 0)
                 enc.setTexture(halB, index: 1)
+                enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
                 dispatch(enc, pso: halBlurHPSO, width: halW, height: halH)
                 enc.endEncoding()
             }
@@ -419,12 +523,13 @@ final class FilmEngine {
                 enc.setComputePipelineState(halBlurVPSO)
                 enc.setTexture(halB, index: 0)
                 enc.setTexture(halA, index: 1)
+                enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
                 dispatch(enc, pso: halBlurVPSO, width: halW, height: halH)
                 enc.endEncoding()
             }
         }
 
-        // Pass 3: 41-Wavelength Spectral Development + Enlarger Printing / Slide Viewing
+        // Pass 3: 41-Wavelength Spectral Development + Enlarger Printing + Perceptual Gamut Compression
         if let enc = commandBuffer.makeComputeCommandEncoder() {
             enc.setComputePipelineState(developPSO)
             enc.setTexture(expTex, index: 0)
@@ -494,9 +599,8 @@ final class FilmEngine {
         let h = cgImage.height
         let bytesPerRow = w * 4
         var raw = [UInt8](repeating: 0, count: bytesPerRow * h)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: info) else {
+        guard let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: srgbSpace, bitmapInfo: info) else {
             return nil
         }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
@@ -515,12 +619,11 @@ final class FilmEngine {
         var raw = [UInt8](repeating: 0, count: bytesPerRow * h)
         texture.getBytes(&raw, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
 
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
         guard let provider = CGDataProvider(data: Data(raw) as CFData),
               let cg = CGImage(
                 width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
-                bytesPerRow: bytesPerRow, space: colorSpace,
+                bytesPerRow: bytesPerRow, space: srgbSpace,
                 bitmapInfo: CGBitmapInfo(rawValue: info),
                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
               ) else { return nil }

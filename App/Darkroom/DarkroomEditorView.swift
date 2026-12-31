@@ -1,13 +1,15 @@
 import SwiftUI
 import UIKit
 
-/// Full non-destructive spectral darkroom enlarger with pinch-to-zoom loupe, press-to-compare, and 16-bit TIFF export.
+/// Full non-destructive spectral darkroom enlarger with native 16-bit float ProRAW pipeline,
+/// pinch-to-zoom loupe, press-to-compare, custom recipe presets, film borders, and 16-bit TIFF export.
 struct DarkroomEditorView: View {
     let frame: DarkroomFrame
     @ObservedObject var store: LightTableStore
     @Environment(\.dismiss) private var dismiss
 
     private enum ToolTab: String, CaseIterable, Identifiable {
+        case presets = "配方"
         case film = "胶卷"
         case paper = "相纸"
         case light = "曝光"
@@ -21,7 +23,10 @@ struct DarkroomEditorView: View {
     @State private var recipe: DevelopRecipe
     @State private var selectedTab: ToolTab = .film
     @State private var showAllStocksSheet = false
-    @State private var sourceCGImage: CGImage?
+    @State private var showSavePresetAlert = false
+    @State private var newPresetName = ""
+
+    @State private var decodedSource: DecodedSourceTexture?
     @State private var originalPreview: UIImage?
     @State private var developedPreview: UIImage?
     @State private var isComparingOriginal = false
@@ -122,7 +127,7 @@ struct DarkroomEditorView: View {
 
                     // Overlay HUD badges
                     VStack {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text(isComparingOriginal ? "原片对比" : "\(currentStock.shortCode)")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                                 .foregroundStyle(isComparingOriginal ? .black : brass)
@@ -132,7 +137,14 @@ struct DarkroomEditorView: View {
                                     Capsule().fill(isComparingOriginal ? brass : Color.black.opacity(0.68))
                                 )
 
-                            if frame.isProRAW {
+                            if decodedSource?.isLinearFloat == true {
+                                Text("16-BIT FLOAT RAW")
+                                    .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(Color(red: 0.35, green: 0.85, blue: 0.65)))
+                            } else if frame.isProRAW {
                                 Text("PRO RAW")
                                     .font(.system(size: 9, weight: .heavy, design: .monospaced))
                                     .foregroundStyle(.white)
@@ -140,6 +152,7 @@ struct DarkroomEditorView: View {
                                     .padding(.vertical, 4)
                                     .background(Capsule().fill(Color.white.opacity(0.16)))
                             }
+
                             Spacer()
                             if zoomScale > 1.05 {
                                 Text(String(format: "%.1f× 放大镜", zoomScale))
@@ -168,7 +181,7 @@ struct DarkroomEditorView: View {
                 VStack(spacing: 10) {
                     toolTabsBar
                     toolControlsPanel
-                        .frame(height: 192)
+                        .frame(height: 196)
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 12)
@@ -199,7 +212,7 @@ struct DarkroomEditorView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                         .background(Capsule().fill(brass))
-                        .padding(.bottom, 240)
+                        .padding(.bottom, 244)
                 }
                 .transition(.opacity)
             }
@@ -226,6 +239,14 @@ struct DarkroomEditorView: View {
                 ShareSheet(items: items)
             }
         }
+        .alert("收藏当前暗房配方", isPresented: $showSavePresetAlert) {
+            TextField("输入配方名称（如 夜景 800T）", text: $newPresetName)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                store.savePreset(name: newPresetName, recipe: recipe)
+                showToast("已收藏到暗房配方库")
+            }
+        }
     }
 
     private var topBar: some View {
@@ -245,7 +266,7 @@ struct DarkroomEditorView: View {
 
             Spacer()
 
-            Text("底片 \(frame.frameCode)")
+            Text("底片 \(frame.frameCode) · \(recipe.filmGauge.shortLabel)")
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.8))
 
@@ -265,9 +286,15 @@ struct DarkroomEditorView: View {
                 Button {
                     exportTIFF16()
                 } label: {
-                    Label("导出 16-bit 归档无损 TIFF", systemImage: "doc.richtext")
+                    Label("导出 16-bit 无损归档 TIFF", systemImage: "doc.richtext")
                 }
                 Divider()
+                Button {
+                    newPresetName = "\(currentStock.shortCode) 配方"
+                    showSavePresetAlert = true
+                } label: {
+                    Label("收藏当前暗房配方", systemImage: "star")
+                }
                 Button(role: .destructive) {
                     recipe = DevelopRecipe.defaults(for: currentStock)
                 } label: {
@@ -300,7 +327,7 @@ struct DarkroomEditorView: View {
                         Text(tab.rawValue)
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(active ? .black : .white.opacity(0.72))
-                            .padding(.horizontal, 13)
+                            .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                             .background(
                                 Capsule()
@@ -317,6 +344,74 @@ struct DarkroomEditorView: View {
     @ViewBuilder
     private var toolControlsPanel: some View {
         switch selectedTab {
+        case .presets:
+            VStack(spacing: 10) {
+                HStack {
+                    Text("我的暗房配方收藏（\(store.presets.count)）")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer()
+                    Button {
+                        newPresetName = "\(currentStock.shortCode) 配方"
+                        showSavePresetAlert = true
+                    } label: {
+                        Label("收藏当前参数", systemImage: "plus.circle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(brass)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(store.presets) { preset in
+                            let stock = FilmPack.shared.film(id: preset.recipe.filmId)
+                            HStack(spacing: 8) {
+                                Button {
+                                    recipe = preset.recipe
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        RoundedRectangle(cornerRadius: 2)
+                                            .fill(stock.accentColor)
+                                            .frame(width: 4, height: 34)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(preset.name)
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                            Text("\(stock.shortCode) · \(preset.recipe.filmGauge.shortLabel)")
+                                                .font(.system(size: 9, design: .monospaced))
+                                                .foregroundStyle(.white.opacity(0.55))
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    store.deletePreset(id: preset.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(.white.opacity(0.35))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(Color(white: 0.12))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+            }
+
         case .film:
             VStack(spacing: 8) {
                 HStack {
@@ -516,6 +611,25 @@ struct DarkroomEditorView: View {
         case .optics:
             ScrollView {
                 VStack(spacing: 12) {
+                    // Physical film gauge selector directly above grain/halation
+                    HStack(spacing: 6) {
+                        ForEach(FilmGauge.allCases) { gauge in
+                            let active = recipe.filmGauge == gauge
+                            Button {
+                                recipe.filmGauge = gauge
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } label: {
+                                Text(gauge.displayName)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(active ? .black : .white.opacity(0.82))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(RoundedRectangle(cornerRadius: 7).fill(active ? brass : Color(white: 0.13)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
                     MechanicalDialView(
                         title: "物理光学光晕 (Halation)",
                         value: $recipe.halation,
@@ -541,76 +655,99 @@ struct DarkroomEditorView: View {
                         defaultValue: currentStock.isBW ? 0 : 0.7,
                         formatValue: { String(format: "%.0f%%", $0 * 100) }
                     )
+                    MechanicalDialView(
+                        title: "CAM16 感知色域压缩",
+                        value: $recipe.gamutCompression,
+                        range: 0.0...1.0,
+                        step: 0.05,
+                        defaultValue: 0.70,
+                        formatValue: { String(format: "%.0f%%", $0 * 100) },
+                        accentColor: Color(red: 0.35, green: 0.85, blue: 0.65)
+                    )
                 }
                 .padding(.horizontal, 16)
             }
 
         case .frame:
-            VStack(spacing: 16) {
-                HStack(spacing: 10) {
-                    ForEach(FilmAspectRatio.allCases) { ratio in
-                        let active = recipe.aspectRatio == ratio
-                        Button {
-                            recipe.aspectRatio = ratio
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        } label: {
-                            Text(ratio.rawValue)
-                                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                .foregroundStyle(active ? .black : .white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .fill(active ? brass : Color(white: 0.13))
-                                )
+            ScrollView {
+                VStack(spacing: 12) {
+                    HStack(spacing: 8) {
+                        ForEach(FilmAspectRatio.allCases) { ratio in
+                            let active = recipe.aspectRatio == ratio
+                            Button {
+                                recipe.aspectRatio = ratio
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } label: {
+                                Text(ratio.rawValue)
+                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(active ? .black : .white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .fill(active ? brass : Color(white: 0.13))
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+
+                    Toggle(isOn: $recipe.showFilmBorder) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("复古胶片黑边齿孔相框")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.white)
+                            Text(recipe.filmGauge.hasSprockets ? "带 35mm 齿孔与琥珀色卷号片边喷码" : "带 120 / 4×5 中大画幅无齿孔复古黑边喷码")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                    }
+                    .tint(brass)
+
+                    Toggle(isOn: $recipe.showDateImprint) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("石英日期后背印记")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.white)
+                            Text("在画面右下角烙印复古橙红 LED 胶片日期")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                    }
+                    .tint(Color(red: 1.0, green: 0.50, blue: 0.15))
                 }
                 .padding(.horizontal, 16)
-
-                Toggle(isOn: $recipe.showDateImprint) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("石英日期后背印记")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                        Text("在画面右下角烙印复古橙红 LED 胶片日期")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                }
-                .tint(Color(red: 1.0, green: 0.50, blue: 0.15))
-                .padding(.horizontal, 16)
-
-                Spacer()
+                .padding(.top, 4)
             }
-            .padding(.top, 8)
         }
     }
 
     private func loadSourceAndRender() {
         let url = store.originalURL(for: frame)
         let currentRecipe = recipe
+        let frameCode = frame.frameCode
+        let capturedAt = frame.capturedAt
         Task.detached(priority: .userInitiated) {
-            guard let cg = FilmEngine.shared.loadSourceCGImage(url: url) else { return }
-            let orig = UIImage(cgImage: cg)
-            let dev = renderPreviewSync(cg: cg, recipe: currentRecipe, date: frame.capturedAt)
-            await MainActor.run {
-                self.sourceCGImage = cg
-                self.originalPreview = orig
-                self.developedPreview = dev
+            if let source = FilmEngine.shared.loadSourceTexture(url: url, maxDimension: 1400) {
+                let dev = renderPreviewSync(source: source, recipe: currentRecipe, frameCode: frameCode, date: capturedAt)
+                await MainActor.run {
+                    self.decodedSource = source
+                    self.originalPreview = source.previewUIImage
+                    self.developedPreview = dev
+                }
             }
         }
     }
 
     private func schedulePreviewRender(for newRecipe: DevelopRecipe) {
         renderTask?.cancel()
-        guard let cg = sourceCGImage else { return }
+        guard let source = decodedSource else { return }
+        let frameCode = frame.frameCode
         let date = frame.capturedAt
         renderTask = Task.detached(priority: .userInitiated) {
             try? await Task.sleep(nanoseconds: 35_000_000)
             if Task.isCancelled { return }
-            let dev = renderPreviewSync(cg: cg, recipe: newRecipe, date: date)
+            let dev = renderPreviewSync(source: source, recipe: newRecipe, frameCode: frameCode, date: date)
             if Task.isCancelled { return }
             await MainActor.run {
                 self.developedPreview = dev
@@ -618,14 +755,11 @@ struct DarkroomEditorView: View {
         }
     }
 
-    private nonisolated func renderPreviewSync(cg: CGImage, recipe: DevelopRecipe, date: Date) -> UIImage? {
-        guard var img = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 1400, applyCrop: true) else {
+    private nonisolated func renderPreviewSync(source: DecodedSourceTexture, recipe: DevelopRecipe, frameCode: String, date: Date) -> UIImage? {
+        guard let img = FilmEngine.shared.developTexture(source, recipe: recipe, maxDimension: 1400, applyCrop: true) else {
             return nil
         }
-        if recipe.showDateImprint {
-            img = ContactSheetRenderer.applyDateImprint(to: img, date: date)
-        }
-        return img
+        return ContactSheetRenderer.applyFinishing(to: img, recipe: recipe, frameCode: frameCode, capturedAt: date)
     }
 
     private func exportToPhotos() {
@@ -633,16 +767,14 @@ struct DarkroomEditorView: View {
         store.updateRecipe(for: frame.id, recipe: recipe)
         let url = store.originalURL(for: frame)
         let currentRecipe = recipe
+        let frameCode = frame.frameCode
         let capturedAt = frame.capturedAt
         Task {
             let fullImage: UIImage? = await Task.detached(priority: .userInitiated) {
-                guard var img = FilmEngine.shared.developFile(url: url, recipe: currentRecipe, maxDimension: nil, applyCrop: true) else {
+                guard let img = FilmEngine.shared.developFile(url: url, recipe: currentRecipe, maxDimension: nil, applyCrop: true) else {
                     return nil
                 }
-                if currentRecipe.showDateImprint {
-                    img = ContactSheetRenderer.applyDateImprint(to: img, date: capturedAt)
-                }
-                return img
+                return ContactSheetRenderer.applyFinishing(to: img, recipe: currentRecipe, frameCode: frameCode, capturedAt: capturedAt)
             }.value
             if let fullImage {
                 do {
@@ -661,16 +793,14 @@ struct DarkroomEditorView: View {
         store.updateRecipe(for: frame.id, recipe: recipe)
         let url = store.originalURL(for: frame)
         let currentRecipe = recipe
+        let frameCode = frame.frameCode
         let capturedAt = frame.capturedAt
         Task {
             let fullImage: UIImage? = await Task.detached(priority: .userInitiated) {
-                guard var img = FilmEngine.shared.developFile(url: url, recipe: currentRecipe, maxDimension: nil, applyCrop: true) else {
+                guard let img = FilmEngine.shared.developFile(url: url, recipe: currentRecipe, maxDimension: nil, applyCrop: true) else {
                     return nil
                 }
-                if currentRecipe.showDateImprint {
-                    img = ContactSheetRenderer.applyDateImprint(to: img, date: capturedAt)
-                }
-                return img
+                return ContactSheetRenderer.applyFinishing(to: img, recipe: currentRecipe, frameCode: frameCode, capturedAt: capturedAt)
             }.value
             isExporting = false
             if let fullImage {
@@ -686,8 +816,7 @@ struct DarkroomEditorView: View {
         let currentRecipe = recipe
         Task {
             let tiffData: Data? = await Task.detached(priority: .userInitiated) {
-                guard let cg = FilmEngine.shared.loadSourceCGImage(url: url) else { return nil }
-                return FilmEngine.shared.exportTIFF16(image: cg, recipe: currentRecipe)
+                FilmEngine.shared.exportTIFF16(url: url, recipe: currentRecipe)
             }.value
             isExporting = false
             if let tiffData {

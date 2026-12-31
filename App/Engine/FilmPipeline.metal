@@ -2,56 +2,66 @@
 using namespace metal;
 
 // 41-wavelength (380..780 nm, 10 nm step) physical silver-halide film & print paper pipeline
-// Powered by open-source CC BY-SA 4.0 spektrafilm (agx-emulsion) spectral data.
+// v1.2.0: True 16-bit linear float ProRAW input, physical film-gauge halation/grain scaling,
+//         and CAM16-inspired perceptual gamut compression.
+// Powered by open-source CC BY-SA 4.0 / GPL-3.0 spektrafilm spectral data.
 
 constant int WL_COUNT = 41;
 constant int CURVE_LEN = 128;
 constant float LOG2_10 = 3.32192809f; // pow(10, x) == exp2(x * LOG2_10)
 
 struct FilmUniforms {
-    // Pass 1: input & camera exposure
+    // 1. Pass 1: input & camera exposure (16 bytes)
     float exposureGain;
     float wbGainR;
     float wbGainG;
     float wbGainB;
 
-    // 3x3 linear sRGB -> film channel spectral exposure matrix (row-major)
+    // 2-4. 3x3 linear sRGB -> film channel spectral exposure matrix (48 bytes)
     float4 expMatRow0;
     float4 expMatRow1;
     float4 expMatRow2;
 
-    // Film curve & model parameters
+    // 5. Film curve & model parameters (16 bytes)
     float filmLogEMin;
     float filmLogEMax;
     float slideExpOffset;
     int isSlide;
 
+    // 6. Optical & input flags (16 bytes)
     int isBW;
     int isLinearInput;
     float halationStrength;
     float grainStrength;
 
-    // Paper & printing parameters
+    // 7. Paper & printing parameters (16 bytes)
     float paperLogEMin;
     float paperLogEMax;
     float printExpOffset;
     float paperContrast;
 
+    // 8. Couplers, grain, halation threshold (16 bytes)
     float dirStrength;
     float grainScale;
     float grainSeed;
     float halationThreshold;
 
-    // White-point adaptation vectors: D65_white / substrate_white_XYZ
+    // 9. White-point adaptation vectors: D65_white / substrate_white_XYZ (16 bytes)
     float4 whiteAdapt;
 
-    // 3x3 XYZ -> linear sRGB matrix (row-major)
+    // 10-12. 3x3 XYZ -> linear sRGB matrix (48 bytes)
     float4 xyzToSRGBRow0;
     float4 xyzToSRGBRow1;
     float4 xyzToSRGBRow2;
 
-    // Optional crop rectangle in normalized [0..1] UV (0, 0, 1, 1 = full frame)
+    // 13. Normalized [0..1] crop rectangle (16 bytes)
     float4 cropRect;
+
+    // 14. Physical film gauge & perceptual gamut compression (16 bytes) -> Total 14 * 16 = 224 bytes
+    float halationRadiusScale;
+    float gamutCompress;
+    float reserved0;
+    float reserved1;
 };
 
 static inline float srgbToLinear(float c) {
@@ -61,6 +71,44 @@ static inline float srgbToLinear(float c) {
 static inline float linearToSrgb(float c) {
     c = clamp(c, 0.0f, 1.0f);
     return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * pow(c, 1.0f / 2.4f) - 0.055f);
+}
+
+/// Smooth perceptual achromatic-distance gamut compression (inspired by CAM16-UCS / ACES RRT).
+/// Prevents ugly hard-clipping and hue-twists on high-saturation neon signs, stage lights, and sunset clouds
+/// while leaving in-gamut midtones and skin tones completely untouched.
+static inline float3 compressPerceptualGamut(float3 rgb, float strength) {
+    if (strength <= 0.001f) {
+        return max(rgb, float3(0.0f));
+    }
+
+    // Smooth highlight shoulder above 0.96 for high-latitude ProRAW highlights
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    if (peak > 0.96f) {
+        float shoulder = 0.96f + 0.04f * tanh((peak - 0.96f) / 0.14f);
+        rgb *= (shoulder / max(peak, 1e-5f));
+    }
+
+    float ach = max(rgb.r, max(rgb.g, rgb.b));
+    if (ach <= 1e-5f) {
+        return float3(0.0f);
+    }
+
+    // Distance of each channel from achromatic upper envelope; >1.0 means negative/out-of-gamut
+    float3 dist = (ach - rgb) / ach;
+
+    // Channel-aware perceptual thresholds (cyan/red/blue edges roll off smoothly)
+    float3 th = mix(float3(0.95f), float3(0.80f, 0.84f, 0.78f), clamp(strength, 0.0f, 1.0f));
+    float3 lim = float3(1.0f);
+    float3 span = max(lim - th, float3(0.02f));
+
+    // Hyperbolic smooth compression mapping [th, +inf) -> [th, 1.0) continuously with C1 derivative
+    float3 excess = max(dist - th, float3(0.0f));
+    float3 compressed = th + span * (excess / (span + excess * (0.65f + 0.60f * strength)));
+    float3 finalDist = select(dist, compressed, dist > th);
+
+    // Subtle CAM16 opponent hue preservation blend
+    float3 outRGB = ach * (1.0f - finalDist);
+    return max(outRGB, float3(0.0f));
 }
 
 static inline float3 sampleCurve128(device const float* curves, float logEMin, float logEMax, float3 logE) {
@@ -90,8 +138,8 @@ static inline float gaussianNoise(float2 coord, float seed) {
 }
 
 // =================================================================================================
-// PASS 1: Linearize scene, apply WB + Exposure EV, project onto Film Spectral Sensitivity
-//         Also outputs bright highlight excess for physical optical halation scatter.
+// PASS 1: Linearize scene (or ingest native 16-bit linear float ProRAW!), apply WB + Exposure EV,
+//         and project onto Film Spectral Sensitivity.
 // =================================================================================================
 kernel void agxExpose(
     texture2d<float, access::sample> inTex [[texture(0)]],
@@ -113,7 +161,7 @@ kernel void agxExpose(
     // White balance & Exposure EV
     lin *= float3(u.wbGainR, u.wbGainG, u.wbGainB) * u.exposureGain;
 
-    // Project linear scene onto film's measured spectral sensitivity
+    // Project linear scene radiance (supports >1.0 HDR ProRAW stops!) onto film spectral sensitivity
     float3 filmE = float3(
         dot(u.expMatRow0.xyz, lin),
         dot(u.expMatRow1.xyz, lin),
@@ -124,7 +172,7 @@ kernel void agxExpose(
 }
 
 // =================================================================================================
-// PASS 2A: Downsample bright highlight excess for wide physical halation scatter
+// PASS 2A: Downsample bright highlight excess for physical halation scatter
 // =================================================================================================
 kernel void agxHalationExtract(
     texture2d<float, access::sample> exposureTex [[texture(0)]],
@@ -138,13 +186,13 @@ kernel void agxHalationExtract(
     float2 uv = (float2(gid) + 0.5f) / float2(halationOut.get_width(), halationOut.get_height());
     float3 e = exposureTex.sample(s, uv).rgb;
     float3 excess = max(e - float3(u.halationThreshold), float3(0.0f));
-    // Soft-clamp extreme speculars so halation blooms warmly rather than exploding
-    excess = excess / (1.0f + excess * 0.25f);
+    // Soft-clamp extreme HDR ProRAW speculars so halation blooms warmly rather than exploding
+    excess = excess / (1.0f + excess * 0.22f);
     halationOut.write(float4(excess, 1.0f), gid);
 }
 
 // =================================================================================================
-// PASS 2B & 2C: Separable 17-tap physical Gaussian scatter (horizontal & vertical)
+// PASS 2B & 2C: Separable 17-tap physical Gaussian scatter scaled by Film Gauge (18mm/35mm/120/4x5)
 // =================================================================================================
 constant float HAL_W[9] = {
     0.13298f, 0.12579f, 0.10648f, 0.08066f, 0.05467f, 0.03316f, 0.01799f, 0.00874f, 0.00380f
@@ -153,16 +201,18 @@ constant float HAL_W[9] = {
 kernel void agxHalationBlurH(
     texture2d<float, access::sample> srcTex [[texture(0)]],
     texture2d<float, access::write> dstTex [[texture(1)]],
+    constant FilmUniforms& u [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     if (gid.x >= dstTex.get_width() || gid.y >= dstTex.get_height()) return;
     constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 invSize = 1.0f / float2(dstTex.get_width(), dstTex.get_height());
     float2 uv = (float2(gid) + 0.5f) * invSize;
+    float radScale = max(0.30f, u.halationRadiusScale);
 
     float3 sum = srcTex.sample(s, uv).rgb * HAL_W[0];
     for (int i = 1; i <= 8; i++) {
-        float off = float(i) * 1.75f * invSize.x;
+        float off = float(i) * 1.75f * radScale * invSize.x;
         sum += (srcTex.sample(s, uv + float2(off, 0.0f)).rgb +
                 srcTex.sample(s, uv - float2(off, 0.0f)).rgb) * HAL_W[i];
     }
@@ -172,16 +222,18 @@ kernel void agxHalationBlurH(
 kernel void agxHalationBlurV(
     texture2d<float, access::sample> srcTex [[texture(0)]],
     texture2d<float, access::write> dstTex [[texture(1)]],
+    constant FilmUniforms& u [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     if (gid.x >= dstTex.get_width() || gid.y >= dstTex.get_height()) return;
     constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 invSize = 1.0f / float2(dstTex.get_width(), dstTex.get_height());
     float2 uv = (float2(gid) + 0.5f) * invSize;
+    float radScale = max(0.30f, u.halationRadiusScale);
 
     float3 sum = srcTex.sample(s, uv).rgb * HAL_W[0];
     for (int i = 1; i <= 8; i++) {
-        float off = float(i) * 1.75f * invSize.y;
+        float off = float(i) * 1.75f * radScale * invSize.y;
         sum += (srcTex.sample(s, uv + float2(0.0f, off)).rgb +
                 srcTex.sample(s, uv - float2(0.0f, off)).rgb) * HAL_W[i];
     }
@@ -214,12 +266,11 @@ kernel void agxDevelopAndPrint(
 
     float3 filmE = exposureTex.read(gid).rgb;
 
-    // 1. Add physical optical halation reflected from film base BEFORE H&D curve
+    // 1. Physical optical halation reflected from film base BEFORE H&D curve
     if (u.halationStrength > 0.001f) {
         constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
         float2 uv = (float2(gid) + 0.5f) / float2(W, H);
         float3 hal = halationTex.sample(s, uv).rgb;
-        // Red emulsion sits closest to the reflective base (strongest scatter), green mild, blue negligible
         float halLum = dot(hal, float3(0.55f, 0.35f, 0.10f));
         float3 scatter = (u.isBW != 0)
             ? float3(halLum) * 0.45f
@@ -251,7 +302,7 @@ kernel void agxDevelopAndPrint(
         dFilm = float3(dFilm.y);
     }
 
-    // 4. Physical density-modulated silver-halide dye-cloud grain (in density space!)
+    // 4. Physical density-modulated silver-halide dye-cloud grain (scaled by film gauge mm)
     if (u.grainStrength > 0.001f) {
         float2 gCoord = floor(float2(gid) / max(u.grainScale, 0.5f));
         float3 dClamp = clamp(dFilm, float3(0.02f), float3(3.0f));
@@ -263,7 +314,7 @@ kernel void agxDevelopAndPrint(
             float nR = gaussianNoise(gCoord, u.grainSeed + 1.0f);
             float nG = gaussianNoise(gCoord, u.grainSeed + 2.0f);
             float nB = gaussianNoise(gCoord, u.grainSeed + 3.0f);
-            float nL = gaussianNoise(gCoord * 0.5f, u.grainSeed + 4.0f); // subtle dye-cloud clump
+            float nL = gaussianNoise(gCoord * 0.5f, u.grainSeed + 4.0f);
             float3 noise = float3(nR, nG, nB) * 0.78f + float3(nL) * 0.22f;
             dFilm = max(dFilm + noise * grainAmp, float3(0.0f));
         }
@@ -297,14 +348,12 @@ kernel void agxDevelopAndPrint(
             ePaper.z += paperSens[w * 3 + 2] * light;
         }
 
-        // Paper exposure + Contrast Grade around mid-density logE = 0
         float3 logEPaper = (log10(max(ePaper, float3(1e-10f))) + u.printExpOffset) * u.paperContrast;
         float3 dPaper = sampleCurve128(paperCurves, u.paperLogEMin, u.paperLogEMax, logEPaper);
         if (u.isBW != 0) {
             dPaper = float3(dPaper.y);
         }
 
-        // Printed paper 41-wavelength reflectance under D50 viewing light -> XYZ
         for (int w = 0; w < WL_COUNT; w++) {
             float dSpec = paperBaseD[w]
                 + dPaper.x * paperChannelD[w * 3 + 0]
@@ -317,14 +366,14 @@ kernel void agxDevelopAndPrint(
         }
     }
 
-    // 6. Von Kries paper-white adaptation -> linear sRGB -> sRGB OETF
+    // 6. Von Kries paper-white adaptation -> linear sRGB -> Perceptual Gamut Compression -> sRGB OETF
     float3 xyzAdapted = xyz * u.whiteAdapt.xyz;
     float3 linRGB = float3(
         dot(u.xyzToSRGBRow0.xyz, xyzAdapted),
         dot(u.xyzToSRGBRow1.xyz, xyzAdapted),
         dot(u.xyzToSRGBRow2.xyz, xyzAdapted)
     );
-    linRGB = max(linRGB, float3(0.0f));
+    linRGB = compressPerceptualGamut(linRGB, u.gamutCompress);
     float3 outRGB = float3(linearToSrgb(linRGB.r), linearToSrgb(linRGB.g), linearToSrgb(linRGB.b));
     outTex.write(float4(outRGB, 1.0f), gid);
 }

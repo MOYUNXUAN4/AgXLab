@@ -3,17 +3,31 @@ import CoreVideo
 import Foundation
 import UIKit
 
-/// Manages real-time 60 FPS camera streaming to Metal and high-latitude ProRAW DNG / HEIF still capture.
+/// Manages real-time 60 FPS camera streaming to Metal, front/back switching, manual shutter/ISO/focus, and ProRAW DNG / HEIF capture.
 final class CameraController: NSObject, ObservableObject {
     @Published var isAuthorized = false
     @Published var permissionDenied = false
     @Published var supportsProRAW = false
     @Published var useProRAW = false
+    @Published var cameraPosition: AVCaptureDevice.Position = .back
     @Published var zoomFactor: CGFloat = 1.0
     @Published var availableZoomStops: [CGFloat] = [1.0, 2.0]
     @Published var isCapturing = false
     @Published var flashMode: AVCaptureDevice.FlashMode = .off
     @Published var focusIndicatorPoint: CGPoint?
+
+    // Manual professional camera controls
+    @Published var isManualMode = false
+    @Published var manualISO: Float = 200
+    @Published var minISO: Float = 50
+    @Published var maxISO: Float = 3200
+    /// log2(shutterSeconds): -12 = 1/4096s, -7 = 1/128s, -2 = 1/4s
+    @Published var manualShutterLog2: Float = -7.0
+    @Published var minShutterLog2: Float = -12.0
+    @Published var maxShutterLog2: Float = -2.0
+    @Published var isManualFocus = false
+    @Published var manualFocusPosition: Float = 0.5
+
     @Published var isSimulator: Bool = {
         #if targetEnvironment(simulator)
         return true
@@ -25,19 +39,29 @@ final class CameraController: NSObject, ObservableObject {
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "com.moyunxuan.agxlab.camera.session", qos: .userInitiated)
     private let videoQueue = DispatchQueue(label: "com.moyunxuan.agxlab.camera.video", qos: .userInteractive)
+    private let videoOutput = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    private var currentInput: AVCaptureDeviceInput?
     private var currentDevice: AVCaptureDevice?
     private var isConfigured = false
 
     private let pixelBufferLock = NSLock()
     private var _latestPixelBuffer: CVPixelBuffer?
-
     private var activeCaptureDelegate: PhotoCaptureDelegate?
 
     var latestPixelBuffer: CVPixelBuffer? {
         pixelBufferLock.lock()
         defer { pixelBufferLock.unlock() }
         return _latestPixelBuffer
+    }
+
+    static func formatShutter(log2Seconds: Float) -> String {
+        let sec = pow(2.0, log2Seconds)
+        if sec >= 0.5 {
+            return String(format: "%.1fs", sec)
+        }
+        let denom = max(2, Int(round(1.0 / sec)))
+        return "1/\(denom)s"
     }
 
     func requestAndStart() {
@@ -75,7 +99,7 @@ final class CameraController: NSObject, ObservableObject {
         #else
         sessionQueue.async {
             if !self.isConfigured {
-                self.configureSession()
+                self.configureSession(position: .back)
             }
             if !self.session.isRunning {
                 self.session.startRunning()
@@ -96,14 +120,65 @@ final class CameraController: NSObject, ObservableObject {
         #endif
     }
 
-    private func configureSession() {
+    /// Toggles between rear multi-lens system and front selfie camera.
+    func switchCamera() {
+        let nextPos: AVCaptureDevice.Position = (cameraPosition == .back) ? .front : .back
+        DispatchQueue.main.async {
+            self.cameraPosition = nextPos
+            self.isManualMode = false
+            self.isManualFocus = false
+        }
+        #if !targetEnvironment(simulator)
+        sessionQueue.async {
+            self.configureInput(for: nextPos)
+        }
+        #else
+        DispatchQueue.main.async {
+            self.availableZoomStops = (nextPos == .front) ? [1.0] : [0.5, 1.0, 2.0, 3.0]
+            self.zoomFactor = 1.0
+        }
+        #endif
+    }
+
+    private func configureSession(position: AVCaptureDevice.Position) {
         session.beginConfiguration()
         session.sessionPreset = .photo
 
+        // Video output
+        videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        videoOutput.alwaysDiscardsLateVideoFrames = true
+        videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+        if session.canAddOutput(videoOutput) {
+            session.addOutput(videoOutput)
+        }
+
+        // Photo output
+        if session.canAddOutput(photoOutput) {
+            session.addOutput(photoOutput)
+            photoOutput.maxPhotoQualityPrioritization = .quality
+        }
+
+        session.commitConfiguration()
+        isConfigured = true
+        configureInput(for: position)
+    }
+
+    private func configureInput(for position: AVCaptureDevice.Position) {
+        session.beginConfiguration()
+
+        if let oldInput = currentInput {
+            session.removeInput(oldInput)
+            currentInput = nil
+        }
+
+        let deviceTypes: [AVCaptureDevice.DeviceType] = (position == .back)
+            ? [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
+            : [.builtInTrueDepthCamera, .builtInWideAngleCamera]
+
         let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera],
+            deviceTypes: deviceTypes,
             mediaType: .video,
-            position: .back
+            position: position
         )
         guard let device = discovery.devices.first,
               let input = try? AVCaptureDeviceInput(device: device),
@@ -113,27 +188,27 @@ final class CameraController: NSObject, ObservableObject {
         }
 
         session.addInput(input)
+        currentInput = input
         currentDevice = device
 
-        // Determine optical zoom stops (converting virtual device switch-over factors to 1x = wide lens)
         var stops: [CGFloat] = []
         let wideZoom: CGFloat
-        if device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera {
+        if position == .back && (device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera) {
             let factors = device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat($0.doubleValue) }
             wideZoom = factors.first ?? 2.0
-            stops.append(0.5)
-            stops.append(1.0)
-            stops.append(2.0)
+            stops = [0.5, 1.0, 2.0]
             if factors.count >= 2 {
                 let tele = round((factors[1] / wideZoom) * 10) / 10
                 if tele >= 2.5 { stops.append(tele) }
             }
-        } else {
+        } else if position == .back {
             wideZoom = 1.0
             stops = [1.0, 2.0]
+        } else {
+            wideZoom = 1.0
+            stops = [1.0]
         }
 
-        // Start on 1x main wide-angle lens
         try? device.lockForConfiguration()
         device.videoZoomFactor = wideZoom
         if device.isFocusModeSupported(.continuousAutoFocus) {
@@ -144,42 +219,151 @@ final class CameraController: NSObject, ObservableObject {
         }
         device.unlockForConfiguration()
 
-        // Live 60 FPS BGRA video output for Metal viewfinder
-        let videoOut = AVCaptureVideoDataOutput()
-        videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-        videoOut.alwaysDiscardsLateVideoFrames = true
-        videoOut.setSampleBufferDelegate(self, queue: videoQueue)
-        if session.canAddOutput(videoOut) {
-            session.addOutput(videoOut)
-            if let conn = videoOut.connection(with: .video) {
-                if conn.isVideoRotationAngleSupported(90) {
-                    conn.videoRotationAngle = 90
-                }
-            }
-        }
-
-        // Still capture output (supports Apple ProRAW DNG on iPhone Pro)
-        if session.canAddOutput(photoOutput) {
-            session.addOutput(photoOutput)
-            photoOutput.maxPhotoQualityPrioritization = .quality
-            if photoOutput.isAppleProRAWSupported {
-                photoOutput.isAppleProRAWEnabled = true
-            }
-            if let conn = photoOutput.connection(with: .video),
-               conn.isVideoRotationAngleSupported(90) {
+        if let conn = videoOutput.connection(with: .video) {
+            if conn.isVideoRotationAngleSupported(90) {
                 conn.videoRotationAngle = 90
             }
+            if conn.isVideoMirroringSupported {
+                conn.isVideoMirrored = (position == .front)
+            }
         }
 
-        session.commitConfiguration()
-        isConfigured = true
+        if photoOutput.isAppleProRAWSupported {
+            photoOutput.isAppleProRAWEnabled = true
+        }
+        if let conn = photoOutput.connection(with: .video) {
+            if conn.isVideoRotationAngleSupported(90) {
+                conn.videoRotationAngle = 90
+            }
+            if conn.isVideoMirroringSupported {
+                conn.isVideoMirrored = (position == .front)
+            }
+        }
 
-        let hasProRAW = photoOutput.isAppleProRAWSupported
+        let fmt = device.activeFormat
+        let isoLo = max(25, fmt.minISO)
+        let isoHi = min(6400, fmt.maxISO)
+        let curISO = max(isoLo, min(isoHi, device.iso))
+        let durMin = max(1.0 / 8000.0, CMTimeGetSeconds(fmt.minExposureDuration))
+        let durMax = min(0.5, CMTimeGetSeconds(fmt.maxExposureDuration))
+        let curDur = max(durMin, min(durMax, CMTimeGetSeconds(device.exposureDuration)))
+        let hasProRAW = (position == .back) && photoOutput.isAppleProRAWSupported
+
+        session.commitConfiguration()
+
         DispatchQueue.main.async {
             self.availableZoomStops = stops
             self.zoomFactor = 1.0
             self.supportsProRAW = hasProRAW
+            if !hasProRAW { self.useProRAW = false }
+            self.minISO = isoLo
+            self.maxISO = isoHi
+            self.manualISO = curISO
+            self.minShutterLog2 = Float(log2(durMin))
+            self.maxShutterLog2 = Float(log2(durMax))
+            self.manualShutterLog2 = Float(log2(curDur))
+            self.manualFocusPosition = device.lensPosition
         }
+    }
+
+    // MARK: - Manual Shutter, ISO, and Focus
+
+    func setManualMode(_ enabled: Bool) {
+        DispatchQueue.main.async {
+            self.isManualMode = enabled
+            if !enabled {
+                self.isManualFocus = false
+            }
+        }
+        #if !targetEnvironment(simulator)
+        sessionQueue.async {
+            guard let device = self.currentDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                if enabled {
+                    let curISO = max(device.activeFormat.minISO, min(device.activeFormat.maxISO, device.iso))
+                    let curDur = CMTimeGetSeconds(device.exposureDuration)
+                    let clampedDur = max(CMTimeGetSeconds(device.activeFormat.minExposureDuration),
+                                         min(0.5, curDur))
+                    if device.isExposureModeSupported(.custom) {
+                        device.setExposureModeCustom(
+                            duration: CMTimeMakeWithSeconds(clampedDur, preferredTimescale: 1_000_000),
+                            iso: curISO,
+                            completionHandler: nil
+                        )
+                    }
+                    let lensPos = device.lensPosition
+                    DispatchQueue.main.async {
+                        self.manualISO = curISO
+                        self.manualShutterLog2 = Float(log2(max(clampedDur, 1.0 / 8000.0)))
+                        self.manualFocusPosition = lensPos
+                    }
+                } else {
+                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
+                    }
+                    if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                }
+                device.unlockForConfiguration()
+            } catch {}
+        }
+        #endif
+    }
+
+    func applyManualExposure(iso: Float, shutterLog2: Float) {
+        #if !targetEnvironment(simulator)
+        sessionQueue.async {
+            guard let device = self.currentDevice, device.isExposureModeSupported(.custom) else { return }
+            let fmt = device.activeFormat
+            let clampedISO = max(fmt.minISO, min(fmt.maxISO, iso))
+            let reqSec = Double(pow(2.0, shutterLog2))
+            let minSec = CMTimeGetSeconds(fmt.minExposureDuration)
+            let maxSec = min(0.5, CMTimeGetSeconds(fmt.maxExposureDuration))
+            let clampedSec = max(minSec, min(maxSec, reqSec))
+            let duration = CMTimeMakeWithSeconds(clampedSec, preferredTimescale: 1_000_000)
+            do {
+                try device.lockForConfiguration()
+                device.setExposureModeCustom(duration: duration, iso: clampedISO, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {}
+        }
+        #endif
+    }
+
+    func applyManualFocus(lensPosition: Float) {
+        DispatchQueue.main.async {
+            self.isManualFocus = true
+            self.manualFocusPosition = lensPosition
+        }
+        #if !targetEnvironment(simulator)
+        sessionQueue.async {
+            guard let device = self.currentDevice, device.isLockingFocusWithCustomLensPositionSupported else { return }
+            let clamped = max(0.0, min(1.0, lensPosition))
+            do {
+                try device.lockForConfiguration()
+                device.setFocusModeLocked(lensPosition: clamped, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {}
+        }
+        #endif
+    }
+
+    func restoreAutoFocus() {
+        DispatchQueue.main.async {
+            self.isManualFocus = false
+        }
+        #if !targetEnvironment(simulator)
+        sessionQueue.async {
+            guard let device = self.currentDevice, device.isFocusModeSupported(.continuousAutoFocus) else { return }
+            do {
+                try device.lockForConfiguration()
+                device.focusMode = .continuousAutoFocus
+                device.unlockForConfiguration()
+            } catch {}
+        }
+        #endif
     }
 
     func setZoom(displayFactor: CGFloat) {
@@ -190,7 +374,7 @@ final class CameraController: NSObject, ObservableObject {
         sessionQueue.async {
             guard let device = self.currentDevice else { return }
             let wideBase: CGFloat
-            if device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera {
+            if self.cameraPosition == .back && (device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera) {
                 wideBase = CGFloat(device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue ?? 2.0)
             } else {
                 wideBase = 1.0
@@ -208,6 +392,7 @@ final class CameraController: NSObject, ObservableObject {
     func focus(atNormalizedPoint pt: CGPoint) {
         DispatchQueue.main.async {
             self.focusIndicatorPoint = pt
+            self.isManualFocus = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             if self?.focusIndicatorPoint == pt {
@@ -217,7 +402,6 @@ final class CameraController: NSObject, ObservableObject {
         #if !targetEnvironment(simulator)
         sessionQueue.async {
             guard let device = self.currentDevice else { return }
-            // Convert portrait screen point (x, y) to landscape sensor coordinate (y, 1-x)
             let sensorPt = CGPoint(x: pt.y, y: 1.0 - pt.x)
             do {
                 try device.lockForConfiguration()
@@ -225,7 +409,7 @@ final class CameraController: NSObject, ObservableObject {
                     device.focusPointOfInterest = sensorPt
                     device.focusMode = .autoFocus
                 }
-                if device.isExposurePointOfInterestSupported {
+                if !self.isManualMode && device.isExposurePointOfInterestSupported {
                     device.exposurePointOfInterest = sensorPt
                     device.exposureMode = .autoExpose
                 }
@@ -251,7 +435,6 @@ final class CameraController: NSObject, ObservableObject {
         haptic.impactOccurred()
 
         #if targetEnvironment(simulator)
-        // Generate a rich synthetic studio test image on iOS Simulator for testing the full pipeline
         if let demoData = Self.makeSimulatorTestPhoto() {
             completion(demoData, false)
         }
@@ -263,20 +446,15 @@ final class CameraController: NSObject, ObservableObject {
 
         sessionQueue.async {
             let settings: AVCapturePhotoSettings
-            let captureIsRAW: Bool
-
             if wantRAW,
                let proRAWFormat = self.photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
                    AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
                }) {
                 settings = AVCapturePhotoSettings(rawPixelFormatType: proRAWFormat)
-                captureIsRAW = true
             } else if self.photoOutput.availablePhotoCodecTypes.contains(.hevc) {
                 settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
-                captureIsRAW = false
             } else {
                 settings = AVCapturePhotoSettings()
-                captureIsRAW = false
             }
 
             if self.photoOutput.supportedFlashModes.contains(flash) {
@@ -313,11 +491,9 @@ final class CameraController: NSObject, ObservableObject {
             if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 0.55, 1]) {
                 cg.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
             }
-            // Bright tungsten lamp circle to showcase physical optical halation
             UIColor(red: 1.0, green: 0.96, blue: 0.86, alpha: 1).setFill()
             cg.fillEllipse(in: CGRect(x: 1080, y: 180, width: 140, height: 140))
 
-            // ColorChecker-like swatches
             let swatches: [UIColor] = [
                 UIColor(red: 0.72, green: 0.55, blue: 0.44, alpha: 1),
                 UIColor(red: 0.78, green: 0.24, blue: 0.22, alpha: 1),

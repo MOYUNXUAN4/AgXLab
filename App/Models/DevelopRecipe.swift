@@ -20,6 +20,68 @@ enum FilmAspectRatio: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Physical film negative gauge (millimetres) — physically scales silver-halide grain size & halation spread.
+enum FilmGauge: String, Codable, CaseIterable, Identifiable {
+    case halfFrame = "half_frame"
+    case mm35 = "35mm"
+    case medium120 = "120"
+    case large4x5 = "4x5"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .halfFrame: "半格 18mm"
+        case .mm35: "135 全画幅"
+        case .medium120: "120 中画幅"
+        case .large4x5: "4×5 大画幅"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .halfFrame: "18mm"
+        case .mm35: "135"
+        case .medium120: "120"
+        case .large4x5: "4×5"
+        }
+    }
+
+    /// Grain amplitude multiplier relative to standard 36mm 135 full-frame negative.
+    var grainMultiplier: Float {
+        switch self {
+        case .halfFrame: 1.48
+        case .mm35: 1.00
+        case .medium120: 0.62
+        case .large4x5: 0.36
+        }
+    }
+
+    /// Physical grain clump pixel scale relative to 135 full-frame.
+    var grainSizeScale: Float {
+        switch self {
+        case .halfFrame: 1.38
+        case .mm35: 1.00
+        case .medium120: 0.72
+        case .large4x5: 0.52
+        }
+    }
+
+    /// Halation scatter radius multiplier relative to 36mm frame width.
+    var halationRadiusScale: Float {
+        switch self {
+        case .halfFrame: 1.45
+        case .mm35: 1.00
+        case .medium120: 0.68
+        case .large4x5: 0.42
+        }
+    }
+
+    var hasSprockets: Bool {
+        self == .halfFrame || self == .mm35
+    }
+}
+
 /// Non-destructive darkroom development recipe stored alongside each captured or imported frame.
 struct DevelopRecipe: Codable, Equatable {
     var filmId: String = "kodak_portra_400"
@@ -48,8 +110,39 @@ struct DevelopRecipe: Codable, Equatable {
     /// DIR chemical coupler inter-layer color enhancement (0.0 .. 1.5).
     var dirCoupler: Float = 0.70
 
+    /// Physical film gauge (Half-frame / 135 / 120 / 4x5) controlling physical grain & halation radius.
+    var filmGauge: FilmGauge = .mm35
+    /// Perceptual gamut compression (0.0 .. 1.0) preventing clipping/hue twists on neon & extreme highlights.
+    var gamutCompression: Float = 0.70
+
     var aspectRatio: FilmAspectRatio = .full35
     var showDateImprint: Bool = false
+    var showFilmBorder: Bool = false
+
+    init() {}
+
+    /// Backward-compatible Codable decoding so saved v1.0 / v1.1 frames decode seamlessly.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        filmId = try c.decodeIfPresent(String.self, forKey: .filmId) ?? "kodak_portra_400"
+        paperId = try c.decodeIfPresent(String.self, forKey: .paperId) ?? "kodak_portra_endura"
+        exposureEV = try c.decodeIfPresent(Float.self, forKey: .exposureEV) ?? 0.0
+        temperatureK = try c.decodeIfPresent(Float.self, forKey: .temperatureK) ?? 5500.0
+        tint = try c.decodeIfPresent(Float.self, forKey: .tint) ?? 0.0
+        enlargerCyan = try c.decodeIfPresent(Float.self, forKey: .enlargerCyan) ?? 0.0
+        enlargerMagenta = try c.decodeIfPresent(Float.self, forKey: .enlargerMagenta) ?? 0.0
+        enlargerYellow = try c.decodeIfPresent(Float.self, forKey: .enlargerYellow) ?? 0.0
+        printExposureEV = try c.decodeIfPresent(Float.self, forKey: .printExposureEV) ?? 0.0
+        paperContrast = try c.decodeIfPresent(Float.self, forKey: .paperContrast) ?? 1.0
+        halation = try c.decodeIfPresent(Float.self, forKey: .halation) ?? 0.14
+        grain = try c.decodeIfPresent(Float.self, forKey: .grain) ?? 0.55
+        dirCoupler = try c.decodeIfPresent(Float.self, forKey: .dirCoupler) ?? 0.70
+        filmGauge = try c.decodeIfPresent(FilmGauge.self, forKey: .filmGauge) ?? .mm35
+        gamutCompression = try c.decodeIfPresent(Float.self, forKey: .gamutCompression) ?? 0.70
+        aspectRatio = try c.decodeIfPresent(FilmAspectRatio.self, forKey: .aspectRatio) ?? .full35
+        showDateImprint = try c.decodeIfPresent(Bool.self, forKey: .showDateImprint) ?? false
+        showFilmBorder = try c.decodeIfPresent(Bool.self, forKey: .showFilmBorder) ?? false
+    }
 
     static func defaults(for stock: FilmStock) -> DevelopRecipe {
         var r = DevelopRecipe()
@@ -61,7 +154,7 @@ struct DevelopRecipe: Codable, Equatable {
         return r
     }
 
-    /// Switches film stock while preserving user exposure/WB/crop and updating stock-authentic defaults.
+    /// Switches film stock while preserving user exposure/WB/crop/gauge and updating stock-authentic defaults.
     mutating func selectFilm(_ stock: FilmStock) {
         filmId = stock.id
         paperId = stock.defaultPaper
@@ -73,6 +166,14 @@ struct DevelopRecipe: Codable, Equatable {
         enlargerYellow = 0
         printExposureEV = 0
     }
+}
+
+/// User-saved custom darkroom recipe preset stored in the favorites drawer.
+struct DarkroomPreset: Codable, Identifiable, Equatable {
+    let id: UUID
+    var name: String
+    let createdAt: Date
+    var recipe: DevelopRecipe
 }
 
 /// One frame stored on the Light Table (persists original ProRAW DNG / HEIF + non-destructive recipe).

@@ -2,8 +2,21 @@ import CoreGraphics
 import Foundation
 import UIKit
 
-/// Renders authentic analog 35mm contact sheets and retro quartz data-back date imprints.
+/// Renders authentic analog 35mm contact sheets, vintage single-frame sprocket film borders, and retro quartz date imprints.
 enum ContactSheetRenderer {
+    /// Applies physical finishing effects in order: quartz LED date stamp inside image, then vintage darkroom film rebate outside.
+    static func applyFinishing(to image: UIImage, recipe: DevelopRecipe, frameCode: String, capturedAt: Date) -> UIImage {
+        var result = image
+        if recipe.showDateImprint {
+            result = applyDateImprint(to: result, date: capturedAt)
+        }
+        if recipe.showFilmBorder {
+            let stock = FilmPack.shared.film(id: recipe.filmId)
+            result = applyFilmBorder(to: result, stock: stock, gauge: recipe.filmGauge, frameCode: frameCode)
+        }
+        return result
+    }
+
     /// Burns a classic glowing amber-orange LED quartz date stamp (`'26 12 31`) into the bottom-right corner.
     static func applyDateImprint(to image: UIImage, date: Date) -> UIImage {
         let size = image.size
@@ -42,11 +55,121 @@ enum ContactSheetRenderer {
                 width: textSize.width,
                 height: textSize.height
             )
-            // Draw twice for authentic red-orange halation bloom around LED digits
             ctx.cgContext.saveGState()
             attrStr.draw(in: rect)
             attrStr.draw(in: rect)
             ctx.cgContext.restoreGState()
+        }
+    }
+
+    /// Wraps a single developed frame in an authentic black film rebate with 35mm sprocket holes (or 120/4x5 medium-format edge markings).
+    static func applyFilmBorder(to image: UIImage, stock: FilmStock, gauge: FilmGauge, frameCode: String) -> UIImage {
+        let imgW = image.size.width
+        let imgH = image.size.height
+        guard imgW > 0, imgH > 0 else { return image }
+
+        let shortEdge = min(imgW, imgH)
+        let isPortrait = imgH > imgW
+        let hasSprockets = gauge.hasSprockets
+
+        // For 35mm/half-frame, sprocket strips run along the long film edges (left/right for vertical shots, top/bottom for horizontal shots)
+        let bandThick = round(shortEdge * (hasSprockets ? 0.125 : 0.075))
+        let sideMargin = round(shortEdge * 0.032)
+
+        let totalW: CGFloat
+        let totalH: CGFloat
+        let photoRect: CGRect
+
+        if isPortrait {
+            totalW = imgW + bandThick * 2
+            totalH = imgH + sideMargin * 2
+            photoRect = CGRect(x: bandThick, y: sideMargin, width: imgW, height: imgH)
+        } else {
+            totalW = imgW + sideMargin * 2
+            totalH = imgH + bandThick * 2
+            photoRect = CGRect(x: sideMargin, y: bandThick, width: imgW, height: imgH)
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+
+        return UIGraphicsImageRenderer(size: CGSize(width: totalW, height: totalH), format: format).image { ctx in
+            let cg = ctx.cgContext
+
+            // Rich darkroom celluloid black base
+            UIColor(red: 0.055, green: 0.052, blue: 0.048, alpha: 1.0).setFill()
+            cg.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
+
+            // Subtle dark gate rebate shadow right around the exposed frame
+            UIColor.black.setFill()
+            cg.fill(photoRect.insetBy(dx: -3, dy: -3))
+            image.draw(in: photoRect)
+
+            let amberColor = stock.isBW
+                ? UIColor(white: 0.85, alpha: 0.86)
+                : UIColor(red: 0.96, green: 0.68, blue: 0.24, alpha: 0.90)
+
+            let edgeFontSize = max(11, bandThick * (hasSprockets ? 0.19 : 0.30))
+            let edgeAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: edgeFontSize, weight: .bold),
+                .foregroundColor: amberColor,
+                .kern: edgeFontSize * 0.12
+            ]
+
+            let topLabel = "▷ \(frameCode)   \(stock.shortCode)   ISO \(stock.iso)"
+            let bottomLabel = "AGXLAB  \(gauge.shortLabel)  SAFETY FILM   \(frameCode)"
+
+            if isPortrait {
+                // Sprocket holes along left and right edges (rotated vertical 35mm strip)
+                if hasSprockets {
+                    let holeW = bandThick * 0.44
+                    let holeH = holeW * 0.72
+                    let step = holeH * 2.05
+                    let xLeft = bandThick * 0.22
+                    let xRight = totalW - bandThick * 0.22 - holeW
+                    UIColor(red: 0.93, green: 0.92, blue: 0.89, alpha: 0.94).setFill()
+                    var y = sideMargin * 0.7
+                    while y + holeH < totalH - sideMargin * 0.5 {
+                        UIBezierPath(roundedRect: CGRect(x: xLeft, y: y, width: holeW, height: holeH), cornerRadius: holeH * 0.22).fill()
+                        UIBezierPath(roundedRect: CGRect(x: xRight, y: y, width: holeW, height: holeH), cornerRadius: holeH * 0.22).fill()
+                        y += step
+                    }
+                }
+
+                // Vertical rotated edge markings inside left & right rebates
+                cg.saveGState()
+                cg.translateBy(x: bandThick * (hasSprockets ? 0.84 : 0.62), y: totalH - sideMargin * 1.6)
+                cg.rotate(by: -.pi / 2)
+                NSAttributedString(string: topLabel, attributes: edgeAttrs).draw(at: .zero)
+                cg.restoreGState()
+
+                cg.saveGState()
+                cg.translateBy(x: totalW - bandThick * (hasSprockets ? 0.84 : 0.62), y: sideMargin * 1.6)
+                cg.rotate(by: .pi / 2)
+                NSAttributedString(string: bottomLabel, attributes: edgeAttrs).draw(at: .zero)
+                cg.restoreGState()
+            } else {
+                // Horizontal 35mm / 120 strip: sprocket holes along top and bottom bands
+                if hasSprockets {
+                    let holeH = bandThick * 0.42
+                    let holeW = holeH * 1.35
+                    let step = holeW * 1.85
+                    let yTop = bandThick * 0.18
+                    let yBot = totalH - bandThick * 0.18 - holeH
+                    UIColor(red: 0.93, green: 0.92, blue: 0.89, alpha: 0.94).setFill()
+                    var x = sideMargin * 0.7
+                    while x + holeW < totalW - sideMargin * 0.5 {
+                        UIBezierPath(roundedRect: CGRect(x: x, y: yTop, width: holeW, height: holeH), cornerRadius: holeH * 0.22).fill()
+                        UIBezierPath(roundedRect: CGRect(x: x, y: yBot, width: holeW, height: holeH), cornerRadius: holeH * 0.22).fill()
+                        x += step
+                    }
+                }
+
+                let topTextY = hasSprockets ? bandThick * 0.68 : (bandThick - edgeFontSize) * 0.45
+                let botTextY = totalH - bandThick + (hasSprockets ? bandThick * 0.12 : (bandThick - edgeFontSize) * 0.45)
+                NSAttributedString(string: topLabel, attributes: edgeAttrs).draw(at: CGPoint(x: sideMargin + 8, y: topTextY))
+                NSAttributedString(string: bottomLabel, attributes: edgeAttrs).draw(at: CGPoint(x: sideMargin + 8, y: botTextY))
+            }
         }
     }
 
@@ -80,11 +203,9 @@ enum ContactSheetRenderer {
         return UIGraphicsImageRenderer(size: CGSize(width: sheetWidth, height: sheetHeight), format: format).image { ctx in
             let cg = ctx.cgContext
 
-            // Deep darkroom paper black background
             UIColor(red: 0.045, green: 0.045, blue: 0.05, alpha: 1.0).setFill()
             cg.fill(CGRect(x: 0, y: 0, width: sheetWidth, height: sheetHeight))
 
-            // Header bar
             let df = DateFormatter()
             df.dateFormat = "yyyy.MM.dd"
             let dateText = df.string(from: items.first?.frame.capturedAt ?? Date())
@@ -105,7 +226,6 @@ enum ContactSheetRenderer {
             NSAttributedString(string: "\(primaryStock)   |   \(items.count) FRAMES   |   \(dateText)", attributes: subAttrs)
                 .draw(at: CGPoint(x: outerMargin, y: 102))
 
-            // Subtle hairline rule
             UIColor(white: 0.22, alpha: 1.0).setFill()
             cg.fill(CGRect(x: outerMargin, y: headerHeight - 24, width: stripWidth, height: 2))
 
@@ -119,11 +239,9 @@ enum ContactSheetRenderer {
                 let stripY = headerHeight + CGFloat(row) * (stripHeight + stripGap)
                 let stripRect = CGRect(x: outerMargin, y: stripY, width: stripWidth, height: stripHeight)
 
-                // Film strip cellulose base
                 UIColor(red: 0.085, green: 0.075, blue: 0.068, alpha: 1.0).setFill()
                 UIBezierPath(roundedRect: stripRect, cornerRadius: 8).fill()
 
-                // 35mm sprocket holes along top and bottom bands
                 let holeW: CGFloat = 24
                 let holeH: CGFloat = 18
                 let holeStep: CGFloat = 56
@@ -135,7 +253,6 @@ enum ContactSheetRenderer {
                     hx += holeStep
                 }
 
-                // Draw frames in this strip
                 for col in 0..<cols {
                     let idx = row * cols + col
                     guard idx < items.count else { break }
@@ -144,14 +261,12 @@ enum ContactSheetRenderer {
                     let cellY = stripY + sprocketBand
                     let cellRect = CGRect(x: cellX, y: cellY, width: cellWidth, height: cellHeight)
 
-                    // Edge markings above & below each frame
                     let stockCode = FilmPack.shared.film(id: entry.frame.recipe.filmId).shortCode
                     NSAttributedString(string: "▷ \(entry.frame.frameCode)  \(stockCode)", attributes: edgeAttrs)
                         .draw(at: CGPoint(x: cellX + 4, y: stripY + 32))
                     NSAttributedString(string: "\(entry.frame.frameCode)", attributes: edgeAttrs)
                         .draw(at: CGPoint(x: cellX + cellWidth * 0.44, y: stripY + stripHeight - 50))
 
-                    // Aspect-fit image inside 35mm gate with crisp black rebate
                     UIColor.black.setFill()
                     cg.fill(cellRect)
 
@@ -171,7 +286,6 @@ enum ContactSheetRenderer {
                 }
             }
 
-            // Footer watermark
             let footerAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.monospacedSystemFont(ofSize: 18, weight: .regular),
                 .foregroundColor: UIColor(white: 0.45, alpha: 1.0),

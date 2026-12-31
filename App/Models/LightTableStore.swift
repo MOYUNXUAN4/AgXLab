@@ -3,16 +3,18 @@ import Photos
 import SwiftUI
 import UIKit
 
-/// Manages persistent storage of captured/imported negatives, non-destructive recipes, and thumbnails on the Light Table.
+/// Manages persistent storage of captured/imported negatives, non-destructive recipes, favorite presets, and thumbnails on the Light Table.
 @MainActor
 final class LightTableStore: ObservableObject {
     @Published var frames: [DarkroomFrame] = []
     @Published var thumbnails: [UUID: UIImage] = [:]
+    @Published var presets: [DarkroomPreset] = []
 
     private let baseURL: URL
     private let originalsURL: URL
     private let thumbsURL: URL
     private let manifestURL: URL
+    private let presetsURL: URL
 
     init(rootURL: URL? = nil) {
         let root = rootURL ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -21,11 +23,13 @@ final class LightTableStore: ObservableObject {
         self.originalsURL = root.appendingPathComponent("Originals", isDirectory: true)
         self.thumbsURL = root.appendingPathComponent("Thumbs", isDirectory: true)
         self.manifestURL = root.appendingPathComponent("frames.json")
+        self.presetsURL = root.appendingPathComponent("presets.json")
 
         let fm = FileManager.default
         try? fm.createDirectory(at: originalsURL, withIntermediateDirectories: true)
         try? fm.createDirectory(at: thumbsURL, withIntermediateDirectories: true)
         loadManifest()
+        loadPresets()
     }
 
     func originalURL(for frame: DarkroomFrame) -> URL {
@@ -98,30 +102,28 @@ final class LightTableStore: ObservableObject {
         saveManifest()
     }
 
-    /// Renders a full-resolution developed UIImage (with optional quartz date imprint).
-    func renderFullResolution(for frame: DarkroomFrame) -> UIImage? {
-        let url = originalURL(for: frame)
-        guard let developed = FilmEngine.shared.developFile(url: url, recipe: frame.recipe, maxDimension: nil, applyCrop: true) else {
-            return nil
-        }
-        if frame.recipe.showDateImprint {
-            return ContactSheetRenderer.applyDateImprint(to: developed, date: frame.capturedAt)
-        }
-        return developed
+    // MARK: - Favorite Darkroom Recipe Presets
+
+    @discardableResult
+    func savePreset(name: String, recipe: DevelopRecipe) -> DarkroomPreset {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmed.isEmpty ? FilmPack.shared.film(id: recipe.filmId).shortCode : trimmed
+        let preset = DarkroomPreset(id: UUID(), name: title, createdAt: Date(), recipe: recipe)
+        presets.insert(preset, at: 0)
+        persistPresets()
+        return preset
     }
 
-    /// Exports a full-resolution 16-bit uncompressed TIFF Data blob.
-    func exportTIFF16(for frame: DarkroomFrame) -> Data? {
-        let url = originalURL(for: frame)
-        guard let cg = FilmEngine.shared.loadSourceCGImage(url: url) else { return nil }
-        return FilmEngine.shared.exportTIFF16(image: cg, recipe: frame.recipe)
+    func deletePreset(id: UUID) {
+        presets.removeAll { $0.id == id }
+        persistPresets()
     }
 
     /// Saves a developed image directly to the iOS Photo Library.
     func saveToPhotoLibrary(_ image: UIImage) async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            throw NSError(domain: "AgXLab.Photos", code: 1, userInfo: [NSLocalizedDescriptionKey: "Photo Library permission denied."])
+            throw NSError(domain: "AgXLab.Photos", code: 1, userInfo: [NSLocalizedDescriptionKey: "未授予系统相册写入权限"])
         }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.creationRequestForAsset(from: image)
@@ -134,19 +136,22 @@ final class LightTableStore: ObservableObject {
         let dstURL = thumbURL(for: frame)
         let recipe = frame.recipe
         let capturedAt = frame.capturedAt
+        let frameCode = frame.frameCode
         let frameId = frame.id
 
         Task.detached(priority: .userInitiated) {
-            guard var img = FilmEngine.shared.developFile(url: srcURL, recipe: recipe, maxDimension: 720, applyCrop: true) else {
+            guard let developed = FilmEngine.shared.developFile(url: srcURL, recipe: recipe, maxDimension: 720, applyCrop: true) else {
                 return
             }
-            if recipe.showDateImprint {
-                img = ContactSheetRenderer.applyDateImprint(to: img, date: capturedAt)
-            }
-            if let jpeg = img.jpegData(compressionQuality: 0.85) {
+            let finalImg = ContactSheetRenderer.applyFinishing(
+                to: developed,
+                recipe: recipe,
+                frameCode: frameCode,
+                capturedAt: capturedAt
+            )
+            if let jpeg = finalImg.jpegData(compressionQuality: 0.85) {
                 try? jpeg.write(to: dstURL, options: .atomic)
             }
-            let finalImg = img
             await MainActor.run {
                 self.thumbnails[frameId] = finalImg
             }
@@ -170,5 +175,39 @@ final class LightTableStore: ObservableObject {
     private func saveManifest() {
         guard let data = try? JSONEncoder().encode(frames) else { return }
         try? data.write(to: manifestURL, options: .atomic)
+    }
+
+    private func loadPresets() {
+        if let data = try? Data(contentsOf: presetsURL),
+           let decoded = try? JSONDecoder().decode([DarkroomPreset].self, from: data) {
+            presets = decoded
+            return
+        }
+        // Seed 3 curated darkroom starter presets on first launch
+        var night800T = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "cinestill_800t"))
+        night800T.temperatureK = 4600
+        night800T.halation = 1.05
+        night800T.showFilmBorder = true
+
+        var soft400H = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_pro_400h"))
+        soft400H.exposureEV = 0.5
+        soft400H.filmGauge = .medium120
+
+        var streetHP5 = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "ilford_hp5_plus_400"))
+        streetHP5.paperContrast = 1.16
+        streetHP5.grain = 0.80
+        streetHP5.filmGauge = .mm35
+
+        presets = [
+            DarkroomPreset(id: UUID(), name: "霓虹夜拍 · 800T 强光晕", createdAt: Date(), recipe: night800T),
+            DarkroomPreset(id: UUID(), name: "日系空气感 · 120 400H", createdAt: Date(), recipe: soft400H),
+            DarkroomPreset(id: UUID(), name: "街头硬调 · HP5+ 黑白", createdAt: Date(), recipe: streetHP5),
+        ]
+        persistPresets()
+    }
+
+    private func persistPresets() {
+        guard let data = try? JSONEncoder().encode(presets) else { return }
+        try? data.write(to: presetsURL, options: .atomic)
     }
 }
