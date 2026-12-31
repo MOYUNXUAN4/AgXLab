@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: macos-15
+    runs-on: xcode-27
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,7 +22,8 @@ jobs:
 
       - name: Run Unit Tests (iOS Simulator)
         run: |
-          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; devs=[x for r in d.values() for x in r if x.get('isAvailable') and 'iPhone' in x.get('name','')]; print(devs[-1]['udid'])")
+          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; devs=[x for r in d.values() for x in r if x.get('isAvailable') and 'iPhone' in x.get('name','')]; best=next((x for x in reversed(devs) if x['name']=='iPhone 18 Pro Max'),devs[-1]); print(best['udid'])")
+          xcrun simctl list devices available | grep "$SIM_ID"
           echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
           xcodebuild test -derivedDataPath build/TestData \
             -project AgXLab.xcodeproj \

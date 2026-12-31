@@ -22,7 +22,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.moyunxuan.agxlab
         PRODUCT_NAME: AgXLab
-        SWIFT_OBJC_BRIDGING_HEADER: App/Camera/CameraSupport.h
         MARKETING_VERSION: "1.5.0"
         CURRENT_PROJECT_VERSION: "7"
         INFOPLIST_KEY_CFBundleDevelopmentRegion: zh_CN

@@ -232,7 +232,12 @@ final class CameraController: NSObject, ObservableObject {
         if photoOutput.isAppleProRAWSupported { photoOutput.isAppleProRAWEnabled = true }
         // Use a sensor-relative portrait angle, independent of gravity, for the fixed portrait UI.
         let coordinator = AVCaptureDevice.RotationCoordinator(device:device,previewLayer:nil)
-        let requested = AGXPortraitAngle(coordinator)
+        let requested: CGFloat
+        if #available(iOS 27.0, *) {
+            requested = coordinator.videoRotationAngleRelative(toDeviceOrientation:.portrait)
+        } else {
+            requested = -1
+        }
         for output in [videoOutput as AVCaptureOutput, photoOutput as AVCaptureOutput] {
             guard let conn = output.connection(with:.video) else { continue }
             if requested >= 0 && conn.isVideoRotationAngleSupported(requested) {
@@ -259,7 +264,7 @@ final class CameraController: NSObject, ObservableObject {
         session.commitConfiguration()
         let supportsFocus = device.isLockingFocusWithCustomLensPositionSupported
         let fNumber = device.lensAperture
-        let low = AGXMinimumFNumber(device), high = AGXMaximumFNumber(device)
+        let range = Self.apertureLimits(device)
         DispatchQueue.main.async {
             self.cameraPosition = position
             self.changingInput = false
@@ -267,7 +272,7 @@ final class CameraController: NSObject, ObservableObject {
             self.isManualFocus = false
             self.manualFocusAvailable = supportsFocus
             self.manualAperture = fNumber
-            self.apertureRange = low > 0 && high > low ? low...high : nil
+            self.apertureRange = range
             self.availableZoomStops = stops
             self.zoomFactor = 1.0
             self.supportsProRAW = hasProRAW
@@ -316,7 +321,7 @@ final class CameraController: NSObject, ObservableObject {
                     let seconds = max(CMTimeGetSeconds(fmt.minExposureDuration),min(0.5,CMTimeGetSeconds(device.exposureDuration)))
                     let span = Self.safeDuration(seconds, format:fmt)
                     let aperture = device.lensAperture
-                    guard AGXSetExposure(device,aperture,span,iso) else {
+                    guard Self.setExposure(device,aperture,span,iso) else {
                         self.reportFailure("当前镜头不支持手动曝光，请切换后置主摄。")
                         if self.manualMainLens { self.sessionQueue.async { self.configureInput(for:.back) } }
                         return
@@ -340,6 +345,27 @@ final class CameraController: NSObject, ObservableObject {
         #endif
     }
 
+    private static func apertureLimits(_ device: AVCaptureDevice) -> ClosedRange<Float>? {
+        guard #available(iOS 27.0, *) else { return nil }
+        let fmt = device.activeFormat
+        let low = fmt.minLensAperture, high = fmt.maxLensAperture
+        guard low.isFinite, high.isFinite, low > 0, high > low else { return nil }
+        return low...high
+    }
+
+    // The caller holds the device configuration lock.
+    private static func setExposure(_ device:AVCaptureDevice, _ aperture:Float, _ duration:CMTime, _ iso:Float) -> Bool {
+        guard device.isExposureModeSupported(.custom) else { return false }
+        if #available(iOS 27.0, *), let range = apertureLimits(device) {
+            let f = min(range.upperBound,max(range.lowerBound,aperture))
+            guard device.activeFormat.supportsExposureModeCustom(lensAperture:f,duration:duration,iso:iso) else { return false }
+            device.setExposureModeCustom(lensAperture:f,duration:duration,iso:iso,completionHandler:nil)
+        } else {
+            device.setExposureModeCustom(duration:duration,iso:iso,completionHandler:nil)
+        }
+        return true
+    }
+
     private static func safeDuration(_ seconds:Double, format:AVCaptureDevice.Format) -> CMTime {
         let duration = CMTimeMakeWithSeconds(seconds,preferredTimescale:1_000_000_000)
         if CMTimeCompare(duration,format.minExposureDuration) < 0 { return format.minExposureDuration }
@@ -355,11 +381,11 @@ final class CameraController: NSObject, ObservableObject {
             let fmt = device.activeFormat
             let safeISO = max(fmt.minISO,min(fmt.maxISO,iso))
             let duration = Self.safeDuration(Double(pow(2.0,shutterLog2)),format:fmt)
-            let aperture = max(AGXMinimumFNumber(device),min(AGXMaximumFNumber(device),requested))
+            let aperture = requested
             do {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
-                if AGXSetExposure(device,aperture,duration,safeISO) { return }
+                if Self.setExposure(device,aperture,duration,safeISO) { return }
             } catch {}
             DispatchQueue.main.async {
                 self.manualAperture = device.lensAperture
