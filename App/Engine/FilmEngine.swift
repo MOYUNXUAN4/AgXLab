@@ -48,7 +48,7 @@ struct FilmUniforms {
 
     var halationRadiusScale: Float = 1.0
     var gamutCompress: Float = 0.70
-    var reserved0: Float = 0.0
+    var styleMix: Float = 1.0
     var reserved1: Float = 0.0
 }
 
@@ -466,7 +466,7 @@ final class FilmEngine {
             cropRect: crop,
             halationRadiusScale: gauge.halationRadiusScale,
             gamutCompress: recipe.gamutCompression,
-            reserved0: 0,
+            styleMix: min(1, max(0, recipe.styleStrength / 100)),
             reserved1: 0
         )
 
@@ -504,7 +504,7 @@ final class FilmEngine {
         }
 
         // Pass 2: Physical Optical Halation Scatter scaled by Film Gauge (18mm/35mm/120/4x5)
-        if recipe.halation > 0.001 && !recipe.post.neutralBase {
+        if recipe.halation > 0.001 && !recipe.post.neutralBase && recipe.styleStrength > 0 {
             if let enc = commandBuffer.makeComputeCommandEncoder() {
                 enc.setComputePipelineState(halExtractPSO)
                 enc.setTexture(expTex, index: 0)
@@ -537,6 +537,7 @@ final class FilmEngine {
             enc.setTexture(expTex, index: 0)
             enc.setTexture(halA, index: 1)
             enc.setTexture(output, index: 2)
+            enc.setTexture(input, index: 3)
             enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
             enc.setBuffer(fBufs.curves, offset: 0, index: 1)
             enc.setBuffer(fBufs.channelD, offset: 0, index: 2)

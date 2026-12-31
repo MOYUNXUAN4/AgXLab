@@ -204,10 +204,12 @@ struct DarkroomEditorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 // Darkroom enlarger console
-                VStack(spacing: 10) {
+                VStack(spacing: 5) {
+                    StyleStrengthSlider(value:$recipe.styleStrength)
+                        .padding(.horizontal,16)
                     toolTabsBar
                     toolControlsPanel
-                        .frame(height: 218)
+                        .frame(height: 202)
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 12)

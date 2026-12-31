@@ -60,7 +60,7 @@ struct FilmUniforms {
     // 14. Physical film gauge & perceptual gamut compression (16 bytes) -> Total 14 * 16 = 224 bytes
     float halationRadiusScale;
     float gamutCompress;
-    float reserved0;
+    float styleMix;
     float reserved1;
 };
 
@@ -216,26 +216,13 @@ static inline float3 applyDetail(
     return max(result, float3(0.0f));
 }
 
-// =================================================================================================
-// PASS 1: Linearize scene (or ingest native 16-bit linear float ProRAW!), apply WB + Exposure EV,
-//         and project onto Film Spectral Sensitivity.
-// =================================================================================================
-kernel void agxExpose(
-    texture2d<float, access::sample> inTex [[texture(0)]],
-    texture2d<float, access::write> outExposure [[texture(1)]],
-    constant FilmUniforms& u [[buffer(0)]],
-    constant float* p [[buffer(1)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= outExposure.get_width() || gid.y >= outExposure.get_height()) return;
-
-    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-    float2 outputSize = float2(outExposure.get_width(), outExposure.get_height());
+static inline float3 sourcePixel(texture2d<float, access::sample> inTex, sampler s,
+    uint2 gid, float2 outputSize, constant FilmUniforms& u, constant float* p, thread float2& srcUV) {
     float2 uv = (float2(gid) + 0.5f) / outputSize;
     if (p[14] != 0.0f || p[15] > 1.0f || p[16] != 0.0f || p[17] != 0.0f || p[18] != 0.0f || p[19] != 0.0f) {
         uv = transformUV(uv, outputSize.x / outputSize.y, p);
     }
-    float2 srcUV = u.cropRect.xy + uv * u.cropRect.zw;
+    srcUV = u.cropRect.xy + uv * u.cropRect.zw;
 
     float3 lin = decodeInput(inTex.sample(s, srcUV).rgb, u.isLinearInput);
     // Source samples use the same inverse projection as the target, before film and grain.
@@ -252,6 +239,36 @@ kernel void agxExpose(
         float3 patch = decodeInput(inTex.sample(s,coord).rgb, u.isLinearInput);
         lin = mix(lin, patch, spot[6]*(1.0f-smoothstep(radius*(1.0f-max(spot[5],0.001f)),radius,dist)));
     }
+    return lin;
+}
+
+static inline float3 blendStyle(float3 graded, texture2d<float, access::sample> source,
+    uint2 gid, float2 outputSize, constant FilmUniforms& u, constant float* p) {
+    if (u.styleMix >= 1.0f) return graded;
+    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 srcUV;
+    float3 raw = sourcePixel(source, s, gid, outputSize, u, p, srcUV);
+    float3 original = float3(linearToSrgb(raw.r),linearToSrgb(raw.g),linearToSrgb(raw.b));
+    return mix(original,saturate(graded),u.styleMix);
+}
+
+// =================================================================================================
+// PASS 1: Linearize scene (or ingest native 16-bit linear float ProRAW!), apply WB + Exposure EV,
+//         and project onto Film Spectral Sensitivity.
+// =================================================================================================
+kernel void agxExpose(
+    texture2d<float, access::sample> inTex [[texture(0)]],
+    texture2d<float, access::write> outExposure [[texture(1)]],
+    constant FilmUniforms& u [[buffer(0)]],
+    constant float* p [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= outExposure.get_width() || gid.y >= outExposure.get_height()) return;
+
+    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 outputSize = float2(outExposure.get_width(), outExposure.get_height());
+    float2 srcUV;
+    float3 lin = sourcePixel(inTex, s, gid, outputSize, u, p, srcUV);
     if (p[7] != 0.0f || p[8] != 0.0f || p[11] != 0.0f || p[12] != 0.0f || p[13] != 0.0f) {
         lin = applyDetail(inTex, s, srcUV, lin, u.isLinearInput, p);
     }
@@ -458,6 +475,7 @@ kernel void agxDevelopAndPrint(
     texture2d<float, access::read> exposureTex [[texture(0)]],
     texture2d<float, access::sample> halationTex [[texture(1)]],
     texture2d<float, access::write> outTex [[texture(2)]],
+    texture2d<float, access::sample> source [[texture(3)]],
     constant FilmUniforms& u [[buffer(0)]],
     device const float* filmCurves [[buffer(1)]],          // 128 * 3
     device const float* filmChannelD [[buffer(2)]],        // 41 * 3
@@ -475,12 +493,16 @@ kernel void agxDevelopAndPrint(
     uint H = outTex.get_height();
     if (gid.x >= W || gid.y >= H) return;
 
+    if (u.styleMix <= 0.0f) {
+        outTex.write(float4(blendStyle(float3(0.0f), source, gid, float2(W,H), u, p),1.0f),gid);
+        return;
+    }
     float3 filmE = exposureTex.read(gid).rgb;
 
     if (p[147] != 0.0f) {
         float3 base = float3(linearToSrgb(filmE.r),linearToSrgb(filmE.g),linearToSrgb(filmE.b));
         float2 pos = (float2(gid) + 0.5f) / float2(W,H);
-        outTex.write(float4(applyPostGrade(base,pos,p),1.0f),gid);
+        outTex.write(float4(blendStyle(applyPostGrade(base,pos,p),source,gid,float2(W,H),u,p),1.0f),gid);
         return;
     }
     // 1. Physical optical halation reflected from film base BEFORE H&D curve
@@ -596,5 +618,5 @@ kernel void agxDevelopAndPrint(
         float2 uv = (float2(gid) + 0.5f) / float2(W, H);
         outRGB = applyPostGrade(outRGB, uv, p);
     }
-    outTex.write(float4(outRGB, 1.0f), gid);
+    outTex.write(float4(blendStyle(outRGB,source,gid,float2(W,H),u,p), 1.0f), gid);
 }

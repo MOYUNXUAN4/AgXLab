@@ -376,7 +376,7 @@ struct CameraView: View {
                         Image(systemName: "dial.medium.fill")
                             .font(.system(size: 20))
                             .foregroundStyle(brass)
-                        Text("配方")
+                        Text(activeRecipe.styleStrength == 100 ? "配方" : "配方 \(Int(activeRecipe.styleStrength))%")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.white.opacity(0.75))
                     }
@@ -574,6 +574,11 @@ private struct QuickDarkroomSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment:.leading,spacing:2) {
+                        StyleStrengthSlider(value:$recipe.styleStrength)
+                        Text("0 保留原图色调，100 应用完整配方。点击百分比可恢复满强度。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                     // Favorite Darkroom Presets strip
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {

@@ -22,8 +22,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.moyunxuan.agxlab
         PRODUCT_NAME: AgXLab
-        MARKETING_VERSION: "1.4.0"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "1.4.1"
+        CURRENT_PROJECT_VERSION: "6"
         INFOPLIST_KEY_CFBundleDevelopmentRegion: zh_CN
         INFOPLIST_KEY_CFBundleDisplayName: AgXLab
         INFOPLIST_KEY_NSCameraUsageDescription: "AgXLab 需要相机权限以运行 60 FPS 实时物理光谱取景器与 ProRAW/HEIF 拍摄。"

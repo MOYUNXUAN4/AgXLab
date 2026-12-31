@@ -1,4 +1,5 @@
 import XCTest
+import simd
 @testable import AgXLab
 
 final class AgXLabTests: XCTestCase {
@@ -27,6 +28,20 @@ final class AgXLabTests: XCTestCase {
         let data = try JSONEncoder().encode(recipe)
         XCTAssertEqual(try JSONDecoder().decode(DevelopRecipe.self, from: data), recipe)
         XCTAssertEqual(try JSONDecoder().decode(DevelopRecipe.self, from: Data("{}".utf8)).post, .neutral)
+    }
+
+    func testStyleStrengthDefaultsPersistsAndSurvivesFilmSwitch() throws {
+        var recipe = DevelopRecipe()
+        XCTAssertEqual(recipe.styleStrength, 100)
+
+        let legacy = try JSONDecoder().decode(DevelopRecipe.self, from: Data("{\"filmId\":\"kodak_portra_400\"}".utf8))
+        XCTAssertEqual(legacy.styleStrength, 100)
+
+        recipe.styleStrength = 42.5
+        let roundTrip = try JSONDecoder().decode(DevelopRecipe.self, from: JSONEncoder().encode(recipe))
+        XCTAssertEqual(roundTrip.styleStrength, 42.5, accuracy: 0.001)
+        recipe.selectFilm(FilmPack.shared.film(id: "cinestill_800t"))
+        XCTAssertEqual(recipe.styleStrength, 42.5, accuracy: 0.001)
     }
 
     @MainActor
@@ -278,5 +293,64 @@ final class AgXLabTests: XCTestCase {
         let edited = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 240, applyCrop: true)
         XCTAssertNotNil(edited)
         XCTAssertNotEqual(edited?.pngData(), out?.pngData())
+    }
+
+    func testStyleStrengthBlendsFromNeutralBaseIfGPUAvailable() {
+        guard FilmEngine.shared.device != nil else { return }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let sample = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128), format: format).image { ctx in
+            UIColor(red: 0.42, green: 0.31, blue: 0.23, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 128, height: 128))
+        }
+        guard let cg = sample.cgImage else {
+            XCTFail("Failed to allocate test CGImage")
+            return
+        }
+
+        var recipe = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "kodak_portra_400"))
+        recipe.post.neutralBase = true
+        recipe.post.curves[0] = [0.04, 0.22, 0.51, 0.79, 0.96]
+        recipe.post.curves[1] = [0.1, 0.42, 0.72, 0.87, 1.0]
+        recipe.post.curves[2] = [0.05, 0.25, 0.55, 0.82, 0.97]
+        recipe.grain = 0
+        recipe.halation = 0
+
+        recipe.styleStrength = 0
+        guard let original = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 128, applyCrop: false)?.cgImage else {
+            XCTFail("Failed to render zero style strength")
+            return
+        }
+        recipe.styleStrength = 50
+        guard let midpoint = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 128, applyCrop: false)?.cgImage else {
+            XCTFail("Failed to render midpoint style strength")
+            return
+        }
+        recipe.styleStrength = 100
+        guard let full = FilmEngine.shared.develop(image: cg, recipe: recipe, maxDimension: 128, applyCrop: false)?.cgImage else {
+            XCTFail("Failed to render full style strength")
+            return
+        }
+
+        func meanSRGB(_ image: CGImage) -> SIMD3<Double> {
+            let data = UnsafeMutablePointer<UInt8>.allocate(capacity: image.width * image.height * 4)
+            defer { data.deallocate() }
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+            let context = CGContext(data: data, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            var total = SIMD3<Double>.zero
+            for pixel in 0..<(image.width * image.height) {
+                total += SIMD3(Double(data[pixel * 4]), Double(data[pixel * 4 + 1]), Double(data[pixel * 4 + 2])) / 255.0
+            }
+            return total / Double(image.width * image.height)
+        }
+
+        let zero = meanSRGB(original)
+        XCTAssertLessThan(simd_length(zero - meanSRGB(cg)), 0.015)
+        let half = meanSRGB(midpoint)
+        let hundred = meanSRGB(full)
+        XCTAssertGreaterThan(simd_length(hundred - zero), 0.04, "Test curves should create a substantial style difference")
+        XCTAssertLessThan(simd_length(half - (zero + hundred) * 0.5), 0.035, "50% style should blend approximately halfway in sRGB")
     }
 }

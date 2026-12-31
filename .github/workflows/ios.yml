@@ -59,6 +59,7 @@ jobs:
           retention-days: 30
 
       - name: Capture camera layouts
+        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
         timeout-minutes: 4
         run: |
@@ -73,6 +74,7 @@ jobs:
           done
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: Camera-screens
           path: build/screens
