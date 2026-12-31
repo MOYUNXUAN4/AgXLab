@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
+import ImageIO
 import Metal
 import MetalKit
 import simd
@@ -52,6 +53,46 @@ struct FilmUniforms {
     var reserved1: Float = 0.0
 }
 
+/// Swift mirror of Metal's FilmTile. Rectangles contain x, y, width, height.
+private struct FilmTile {
+    let output: SIMD4<UInt32>
+    let exposure: SIMD4<UInt32>
+    let halation: SIMD4<UInt32>
+    let fullSize: SIMD4<UInt32>
+
+    init(x: Int, y: Int, width: Int, height: Int, fullWidth: Int, fullHeight: Int,
+         halationHalo: Int?) {
+        output = SIMD4(UInt32(x), UInt32(y), UInt32(width), UInt32(height))
+        let halWidth = max(16, fullWidth / 4)
+        let halHeight = max(16, fullHeight / 4)
+        fullSize = SIMD4(UInt32(fullWidth), UInt32(fullHeight), UInt32(halWidth), UInt32(halHeight))
+
+        guard let halationHalo else {
+            exposure = output
+            halation = .zero
+            return
+        }
+
+        func windows(start: Int, count: Int, full: Int, hal: Int) -> (Range<Int>, Range<Int>) {
+            // The develop kernel bilinearly samples across two halation texels per axis.
+            // Extend that footprint by the blur's support before mapping back to exposure.
+            func sampleFloor(_ pixel: Int, source: Int, destination: Int) -> Int {
+                Int(floor((Double(pixel) + 0.5) * Double(source) / Double(destination) - 0.5))
+            }
+            let halStart = max(0, sampleFloor(start, source: hal, destination: full) - halationHalo)
+            let halEnd = min(hal, sampleFloor(start + count - 1, source: hal, destination: full) + 2 + halationHalo)
+            let expStart = min(start, max(0, sampleFloor(halStart, source: full, destination: hal) - 1))
+            let expEnd = max(start + count, min(full, sampleFloor(halEnd - 1, source: full, destination: hal) + 3))
+            return (expStart..<expEnd, halStart..<halEnd)
+        }
+
+        let (ex, hx) = windows(start: x, count: width, full: fullWidth, hal: halWidth)
+        let (ey, hy) = windows(start: y, count: height, full: fullHeight, hal: halHeight)
+        exposure = SIMD4(UInt32(ex.lowerBound), UInt32(ey.lowerBound), UInt32(ex.count), UInt32(ey.count))
+        halation = SIMD4(UInt32(hx.lowerBound), UInt32(hy.lowerBound), UInt32(hx.count), UInt32(hy.count))
+    }
+}
+
 /// Decoded source texture ready for Metal spectral processing (16-bit linear float for ProRAW DNG, 8-bit sRGB for HEIF/JPEG).
 struct DecodedSourceTexture {
     let texture: MTLTexture
@@ -93,9 +134,13 @@ final class FilmEngine {
     private var paperBufCache: [String: PaperBuffers] = [:]
     private let lock = NSLock()
 
-    private var liveExpTex: MTLTexture?
-    private var liveHalA: MTLTexture?
-    private var liveHalB: MTLTexture?
+    private struct ScratchTextures {
+        let exposure: MTLTexture?
+        let halationA: MTLTexture?
+        let halationB: MTLTexture?
+    }
+
+    private var liveScratch: ScratchTextures?
 
     private init() {
         let dev = MTLCreateSystemDefaultDevice()
@@ -106,7 +151,8 @@ final class FilmEngine {
                 mtlDevice: dev,
                 options: [
                     .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
-                    .workingFormat: CIFormat.RGBAh
+                    .workingFormat: CIFormat.RGBAh,
+                    .cacheIntermediates: false
                 ]
             )
             CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &textureCache)
@@ -178,7 +224,7 @@ final class FilmEngine {
         )
         guard status == kCVReturnSuccess, let cvTex, let srcTex = CVMetalTextureGetTexture(cvTex) else { return }
 
-        encodePipeline(
+        _ = encodePipeline(
             input: srcTex,
             output: drawableTexture,
             commandBuffer: commandBuffer,
@@ -194,7 +240,11 @@ final class FilmEngine {
     /// - Apple ProRAW `.dng` files decode via `CIRAWFilter` straight into **16-bit linear float (`.rgba16Float`)**
     ///   preserving full extended dynamic range (3-4+ stops of highlight headroom!) without any 8-bit truncation.
     /// - Standard HEIF/JPEG files load upright into `.rgba8Unorm`.
-    func loadSourceTexture(url: URL, maxDimension: Int? = nil) -> DecodedSourceTexture? {
+    func loadSourceTexture(
+        url: URL,
+        maxDimension: Int? = nil,
+        includeOriginalPreview: Bool = true
+    ) -> DecodedSourceTexture? {
         guard let device, let queue else { return nil }
         let isDNG = url.pathExtension.lowercased() == "dng"
 
@@ -205,7 +255,7 @@ final class FilmEngine {
             rawFilter.extendedDynamicRangeAmount = 1.0
             if var ciRaw = rawFilter.outputImage {
                 let origExtent = ciRaw.extent
-                if let maxDim = maxDimension, max(origExtent.width, origExtent.height) > CGFloat(maxDim) {
+                if let maxDim = maxDimension, maxDim > 0, max(origExtent.width, origExtent.height) > CGFloat(maxDim) {
                     let scale = CGFloat(maxDim) / max(origExtent.width, origExtent.height)
                     ciRaw = ciRaw.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
                 }
@@ -213,10 +263,9 @@ final class FilmEngine {
                 let w = max(1, Int(extent.width))
                 let h = max(1, Int(extent.height))
 
-                // Normalize origin to (0,0) and flip vertically so CoreImage bottom-left matches Metal top-left
-                let normalized = ciRaw
-                    .transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
-                    .transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h)))
+                let upright = ciRaw.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+                // Core Image uses a bottom-left origin and Metal uses a top-left origin.
+                let normalized = upright.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h)))
 
                 if let floatTex = makeStorageTexture(width: w, height: h, format: .rgba16Float, device: device),
                    let cb = queue.makeCommandBuffer() {
@@ -230,10 +279,12 @@ final class FilmEngine {
                     cb.commit()
                     cb.waitUntilCompleted()
 
-                    // Create a tone-mapped sRGB preview for "Hold to Compare Original"
+                    guard cb.status == .completed else { return nil }
+
+                    // Only the editor needs a tone-mapped original for its comparison view.
                     let origPreview: UIImage?
-                    if let cgPreview = ciContext.createCGImage(
-                        ciRaw.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y)),
+                    if includeOriginalPreview, let cgPreview = ciContext.createCGImage(
+                        upright,
                         from: CGRect(x: 0, y: 0, width: w, height: h),
                         format: .RGBA8,
                         colorSpace: srgbSpace
@@ -248,19 +299,24 @@ final class FilmEngine {
         }
 
         // Standard HEIF / JPEG path (or DNG fallback if CIRAWFilter unavailable on Simulator)
-        guard let cg = loadSourceCGImage(url: url),
+        guard let cg = loadSourceCGImage(url: url, maxDimension: maxDimension),
               let tex = makeTexture(from: cg, device: device) else {
             return nil
         }
-        return DecodedSourceTexture(texture: tex, isLinearFloat: false, previewUIImage: UIImage(cgImage: cg))
+        return DecodedSourceTexture(
+            texture: tex,
+            isLinearFloat: false,
+            previewUIImage: includeOriginalPreview ? UIImage(cgImage: cg) : nil
+        )
     }
 
-    /// Develops an already-decoded GPU texture (including 16-bit linear float ProRAW!) through Metal.
+    /// Develops an already-decoded source. Override tileSize to compare tiled and single-tile renders.
     func developTexture(
         _ source: DecodedSourceTexture,
         recipe: DevelopRecipe,
         maxDimension: Int? = nil,
-        applyCrop: Bool = true
+        applyCrop: Bool = true,
+        tileSize: Int? = nil
     ) -> UIImage? {
         guard let device, let queue else { return source.previewUIImage }
 
@@ -272,7 +328,7 @@ final class FilmEngine {
 
         var outW = max(1, Int(round(Float(srcW) * crop.z)))
         var outH = max(1, Int(round(Float(srcH) * crop.w)))
-        if let maxDim = maxDimension, max(outW, outH) > maxDim {
+        if let maxDim = maxDimension, maxDim > 0, max(outW, outH) > maxDim {
             let scale = Double(maxDim) / Double(max(outW, outH))
             outW = max(1, Int(round(Double(outW) * scale)))
             outH = max(1, Int(round(Double(outH) * scale)))
@@ -283,7 +339,7 @@ final class FilmEngine {
             return source.previewUIImage
         }
 
-        encodePipeline(
+        guard encodePipeline(
             input: source.texture,
             output: outTex,
             commandBuffer: cb,
@@ -291,11 +347,13 @@ final class FilmEngine {
             isLinearInput: source.isLinearFloat,
             applyCrop: applyCrop,
             grainSeed: 1.0,
-            useLivePool: false
-        )
+            useLivePool: false,
+            tileSize: tileSize
+        ) else { return source.previewUIImage }
         cb.commit()
         cb.waitUntilCompleted()
 
+        guard cb.status == .completed else { return source.previewUIImage }
         return makeUIImage(from: outTex)
     }
 
@@ -314,7 +372,22 @@ final class FilmEngine {
     }
 
     /// Loads an upright CGImage fallback from either a `.dng` or standard image file.
-    func loadSourceCGImage(url: URL) -> CGImage? {
+    func loadSourceCGImage(url: URL, maxDimension: Int? = nil) -> CGImage? {
+        if let maxDimension, maxDimension > 0,
+           let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let index = CGImageSourceGetPrimaryImageIndex(source)
+            if let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any],
+               let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
+               let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
+               max(width, height) > maxDimension,
+               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, index, [
+                    kCGImageSourceCreateThumbnailFromImageAlways as String: true,
+                    kCGImageSourceCreateThumbnailWithTransform as String: true,
+                    kCGImageSourceThumbnailMaxPixelSize as String: maxDimension
+               ] as CFDictionary) {
+                return thumbnail
+            }
+        }
         let isDNG = url.pathExtension.lowercased() == "dng"
         if isDNG, let ciRaw = CIFilter(imageURL: url, options: nil)?.outputImage,
            let cg = ciContext.createCGImage(ciRaw, from: ciRaw.extent) {
@@ -330,17 +403,17 @@ final class FilmEngine {
         maxDimension: Int? = nil,
         applyCrop: Bool = true
     ) -> UIImage? {
-        if let decoded = loadSourceTexture(url: url, maxDimension: maxDimension) {
+        if let decoded = loadSourceTexture(url: url, maxDimension: maxDimension, includeOriginalPreview: maxDimension != nil) {
             return developTexture(decoded, recipe: recipe, maxDimension: maxDimension, applyCrop: applyCrop)
         }
-        guard let cg = loadSourceCGImage(url: url) else { return nil }
+        guard let cg = loadSourceCGImage(url: url, maxDimension: maxDimension) else { return nil }
         return develop(image: cg, recipe: recipe, maxDimension: maxDimension, applyCrop: applyCrop)
     }
 
     /// End-to-end 16-bit ProRAW float -> 16-bit uncompressed archival TIFF export (zero 8-bit loss!).
     func exportTIFF16(url: URL, recipe: DevelopRecipe) -> Data? {
         guard let device, let queue,
-              let source = loadSourceTexture(url: url, maxDimension: nil) else { return nil }
+              let source = loadSourceTexture(url: url, includeOriginalPreview: false) else { return nil }
         let srcW = source.texture.width
         let srcH = source.texture.height
         let crop = recipe.post.originalAspect ? SIMD4<Float>(0,0,1,1) : Self.cropRect(sourceWidth: srcW, sourceHeight: srcH, aspect: recipe.aspectRatio)
@@ -350,7 +423,7 @@ final class FilmEngine {
         guard let outTex = makeStorageTexture(width: outW, height: outH, format: .rgba16Unorm, device: device),
               let cb = queue.makeCommandBuffer() else { return nil }
 
-        encodePipeline(
+        guard encodePipeline(
             input: source.texture,
             output: outTex,
             commandBuffer: cb,
@@ -359,11 +432,12 @@ final class FilmEngine {
             applyCrop: true,
             grainSeed: 1.0,
             useLivePool: false
-        )
+        ) else { return nil }
         cb.commit()
         cb.waitUntilCompleted()
 
-        guard let ciImg = CIImage(mtlTexture: outTex, options: [.colorSpace: srgbSpace]) else {
+        guard cb.status == .completed,
+              let ciImg = CIImage(mtlTexture: outTex, options: [.colorSpace: srgbSpace]) else {
             return nil
         }
         let flipped = ciImg.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -ciImg.extent.height))
@@ -385,11 +459,12 @@ final class FilmEngine {
         isLinearInput: Bool,
         applyCrop: Bool,
         grainSeed: Float,
-        useLivePool: Bool
-    ) {
+        useLivePool: Bool,
+        tileSize: Int? = nil
+    ) -> Bool {
         guard let device,
               let exposePSO, let halExtractPSO, let halBlurHPSO, let halBlurVPSO, let developPSO,
-              let viewXYZBuf else { return }
+              let viewXYZBuf else { return false }
 
         let pack = FilmPack.shared
         let film = pack.film(id: recipe.filmId)
@@ -397,7 +472,7 @@ final class FilmEngine {
         let cal = film.calibration(for: paper.id)
 
         guard let fBufs = buffers(for: film, device: device),
-              let pBufs = buffers(for: paper, device: device) else { return }
+              let pBufs = buffers(for: paper, device: device) else { return false }
 
         let totalC = max(0, cal.cmy[0] + recipe.enlargerCyan)
         let totalM = max(0, cal.cmy[1] + recipe.enlargerMagenta)
@@ -413,7 +488,7 @@ final class FilmEngine {
             bytes: filteredSPD,
             length: filteredSPD.count * MemoryLayout<Float>.stride,
             options: .storageModeShared
-        ) else { return }
+        ) else { return false }
 
         let wb = Self.whiteBalanceGains(kelvin: recipe.temperatureK, tint: recipe.tint)
         let crop = applyCrop && !recipe.post.originalAspect
@@ -435,6 +510,9 @@ final class FilmEngine {
         let outH = output.height
         let gauge = recipe.filmGauge
 
+        let styleMix = min(1, max(0, recipe.styleStrength / 100))
+        let needsExposure = styleMix > 0
+        let needsHalation = needsExposure && recipe.halation > 0.001 && !recipe.post.neutralBase
         var uniforms = FilmUniforms(
             exposureGain: pow(2.0, recipe.exposureEV),
             wbGainR: wb.x,
@@ -449,7 +527,7 @@ final class FilmEngine {
             isSlide: film.isSlide ? 1 : 0,
             isBW: film.isBW ? 1 : 0,
             isLinearInput: isLinearInput ? 1 : 0,
-            halationStrength: recipe.halation,
+            halationStrength: needsHalation ? recipe.halation : 0,
             grainStrength: recipe.grain * gauge.grainMultiplier,
             paperLogEMin: paper.logEMin,
             paperLogEMax: paper.logEMax,
@@ -466,76 +544,97 @@ final class FilmEngine {
             cropRect: crop,
             halationRadiusScale: gauge.halationRadiusScale,
             gamutCompress: recipe.gamutCompression,
-            styleMix: min(1, max(0, recipe.styleStrength / 100)),
+            styleMix: styleMix,
             reserved1: 0
         )
 
-        let halW = max(16, outW / 4)
-        let halH = max(16, outH / 4)
-
-        let expTex: MTLTexture
-        let halA: MTLTexture
-        let halB: MTLTexture
-        if useLivePool {
-            if liveExpTex?.width != outW || liveExpTex?.height != outH {
-                liveExpTex = makeStorageTexture(width: outW, height: outH, format: .rgba16Float, device: device)
-                liveHalA = makeStorageTexture(width: halW, height: halH, format: .rgba16Float, device: device)
-                liveHalB = makeStorageTexture(width: halW, height: halH, format: .rgba16Float, device: device)
+        let halo = needsHalation ? Int(ceil(8 * 1.75 * max(0.30, gauge.halationRadiusScale))) + 1 : nil
+        func tiles(side: Int) -> [FilmTile] {
+            var result: [FilmTile] = []
+            for y in stride(from: 0, to: outH, by: side) {
+                for x in stride(from: 0, to: outW, by: side) {
+                    result.append(FilmTile(
+                        x: x, y: y,
+                        width: min(side, outW - x), height: min(side, outH - y),
+                        fullWidth: outW, fullHeight: outH, halationHalo: halo
+                    ))
+                }
             }
-            guard let eT = liveExpTex, let hA = liveHalA, let hB = liveHalB else { return }
-            expTex = eT; halA = hA; halB = hB
-        } else {
-            guard let eT = makeStorageTexture(width: outW, height: outH, format: .rgba16Float, device: device),
-                  let hA = makeStorageTexture(width: halW, height: halH, format: .rgba16Float, device: device),
-                  let hB = makeStorageTexture(width: halW, height: halH, format: .rgba16Float, device: device) else { return }
-            expTex = eT; halA = hA; halB = hB
+            return result
         }
+
+        func makeScratch(for tiles: [FilmTile]) -> ScratchTextures? {
+            var expW = 0, expH = 0, halW = 0, halH = 0
+            for tile in tiles {
+                expW = max(expW, Int(tile.exposure.z))
+                expH = max(expH, Int(tile.exposure.w))
+                halW = max(halW, Int(tile.halation.z))
+                halH = max(halH, Int(tile.halation.w))
+            }
+            if useLivePool, let liveScratch,
+               !needsExposure || (liveScratch.exposure?.width == expW && liveScratch.exposure?.height == expH),
+               !needsHalation || (liveScratch.halationA?.width == halW && liveScratch.halationA?.height == halH) {
+                return liveScratch
+            }
+
+            let exposure = needsExposure ? makeStorageTexture(
+                width: expW, height: expH, format: .rgba16Float, device: device, storageMode: .private
+            ) : nil
+            let halationA = needsHalation ? makeStorageTexture(
+                width: halW, height: halH, format: .rgba16Float, device: device, storageMode: .private
+            ) : nil
+            let halationB = needsHalation ? makeStorageTexture(
+                width: halW, height: halH, format: .rgba16Float, device: device, storageMode: .private
+            ) : nil
+            guard !needsExposure || exposure != nil,
+                  !needsHalation || (halationA != nil && halationB != nil) else { return nil }
+            let scratch = ScratchTextures(exposure: exposure, halationA: halationA, halationB: halationB)
+            if useLivePool { liveScratch = scratch }
+            return scratch
+        }
+
+        let defaultSide = useLivePool || outW * outH <= 2_000_000 ? max(outW, outH) : 768
+        let firstSide = tileSize.map { max(1, $0) } ?? defaultSide
+        var renderTiles = tiles(side: firstSide)
+        var allocated = makeScratch(for: renderTiles)
+        if allocated == nil && !useLivePool && firstSide > 384 {
+            renderTiles = tiles(side: 384)
+            allocated = makeScratch(for: renderTiles)
+        }
+        guard let scratch = allocated else { return false }
 
         let post = recipe.post.metalValues
-        // Pass 1: Linearize / Ingest 16-bit Float ProRAW & Expose
-        if let enc = commandBuffer.makeComputeCommandEncoder() {
-            enc.setComputePipelineState(exposePSO)
-            enc.setTexture(input, index: 0)
-            enc.setTexture(expTex, index: 1)
-            enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
-            post.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 1) }
-            dispatch(enc, pso: exposePSO, width: outW, height: outH)
-            enc.endEncoding()
-        }
+        for var tile in renderTiles {
+            if needsExposure, let expTex = scratch.exposure {
+                guard let enc = commandBuffer.makeComputeCommandEncoder() else { return false }
+                enc.setComputePipelineState(exposePSO)
+                enc.setTexture(input, index: 0)
+                enc.setTexture(expTex, index: 1)
+                enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
+                post.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 1) }
+                enc.setBytes(&tile, length: MemoryLayout<FilmTile>.stride, index: 2)
+                dispatch(enc, pso: exposePSO, width: Int(tile.exposure.z), height: Int(tile.exposure.w))
+                enc.endEncoding()
 
-        // Pass 2: Physical Optical Halation Scatter scaled by Film Gauge (18mm/35mm/120/4x5)
-        if recipe.halation > 0.001 && !recipe.post.neutralBase && recipe.styleStrength > 0 {
-            if let enc = commandBuffer.makeComputeCommandEncoder() {
-                enc.setComputePipelineState(halExtractPSO)
-                enc.setTexture(expTex, index: 0)
-                enc.setTexture(halA, index: 1)
-                enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
-                dispatch(enc, pso: halExtractPSO, width: halW, height: halH)
-                enc.endEncoding()
+                if needsHalation, let a = scratch.halationA, let b = scratch.halationB {
+                    let passes = [(halExtractPSO, expTex, a), (halBlurHPSO, a, b), (halBlurVPSO, b, a)]
+                    for (pso, source, destination) in passes {
+                        guard let enc = commandBuffer.makeComputeCommandEncoder() else { return false }
+                        enc.setComputePipelineState(pso)
+                        enc.setTexture(source, index: 0)
+                        enc.setTexture(destination, index: 1)
+                        enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
+                        enc.setBytes(&tile, length: MemoryLayout<FilmTile>.stride, index: 1)
+                        dispatch(enc, pso: pso, width: Int(tile.halation.z), height: Int(tile.halation.w))
+                        enc.endEncoding()
+                    }
+                }
             }
-            if let enc = commandBuffer.makeComputeCommandEncoder() {
-                enc.setComputePipelineState(halBlurHPSO)
-                enc.setTexture(halA, index: 0)
-                enc.setTexture(halB, index: 1)
-                enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
-                dispatch(enc, pso: halBlurHPSO, width: halW, height: halH)
-                enc.endEncoding()
-            }
-            if let enc = commandBuffer.makeComputeCommandEncoder() {
-                enc.setComputePipelineState(halBlurVPSO)
-                enc.setTexture(halB, index: 0)
-                enc.setTexture(halA, index: 1)
-                enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
-                dispatch(enc, pso: halBlurVPSO, width: halW, height: halH)
-                enc.endEncoding()
-            }
-        }
 
-        // Pass 3: 41-Wavelength Spectral Development + Enlarger Printing + Perceptual Gamut Compression
-        if let enc = commandBuffer.makeComputeCommandEncoder() {
+            guard let enc = commandBuffer.makeComputeCommandEncoder() else { return false }
             enc.setComputePipelineState(developPSO)
-            enc.setTexture(expTex, index: 0)
-            enc.setTexture(halA, index: 1)
+            enc.setTexture(scratch.exposure ?? input, index: 0)
+            enc.setTexture(scratch.halationA ?? input, index: 1)
             enc.setTexture(output, index: 2)
             enc.setTexture(input, index: 3)
             enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
@@ -549,9 +648,11 @@ final class FilmEngine {
             enc.setBuffer(pBufs.baseD, offset: 0, index: 8)
             enc.setBuffer(viewXYZBuf, offset: 0, index: 9)
             post.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 10) }
-            dispatch(enc, pso: developPSO, width: outW, height: outH)
+            enc.setBytes(&tile, length: MemoryLayout<FilmTile>.stride, index: 11)
+            dispatch(enc, pso: developPSO, width: Int(tile.output.z), height: Int(tile.output.w))
             enc.endEncoding()
         }
+        return true
     }
 
     private func dispatch(_ enc: MTLComputeCommandEncoder, pso: MTLComputePipelineState, width: Int, height: Int) {
@@ -591,10 +692,12 @@ final class FilmEngine {
         return bufs
     }
 
-    private func makeStorageTexture(width: Int, height: Int, format: MTLPixelFormat, device: MTLDevice) -> MTLTexture? {
+    private func makeStorageTexture(
+        width: Int, height: Int, format: MTLPixelFormat, device: MTLDevice, storageMode: MTLStorageMode = .shared
+    ) -> MTLTexture? {
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
         desc.usage = [.shaderRead, .shaderWrite]
-        desc.storageMode = .shared
+        desc.storageMode = storageMode
         return device.makeTexture(descriptor: desc)
     }
 
@@ -602,9 +705,9 @@ final class FilmEngine {
         let w = cgImage.width
         let h = cgImage.height
         let bytesPerRow = w * 4
-        var raw = [UInt8](repeating: 0, count: bytesPerRow * h)
         let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: srgbSpace, bitmapInfo: info) else {
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: srgbSpace, bitmapInfo: info),
+              let raw = ctx.data else {
             return nil
         }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
@@ -612,7 +715,9 @@ final class FilmEngine {
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
         desc.usage = [.shaderRead]
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
-        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bytesPerRow)
+        withExtendedLifetime(ctx) {
+            tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bytesPerRow)
+        }
         return tex
     }
 
@@ -620,12 +725,18 @@ final class FilmEngine {
         let w = texture.width
         let h = texture.height
         let bytesPerRow = w * 4
-        var raw = [UInt8](repeating: 0, count: bytesPerRow * h)
-        texture.getBytes(&raw, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        let count = bytesPerRow * h
+        guard let raw = malloc(count) else { return nil }
+        texture.getBytes(raw, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        guard let provider = CGDataProvider(dataInfo: nil, data: raw, size: count, releaseData: { _, data, _ in
+            free(UnsafeMutableRawPointer(mutating: data))
+        }) else {
+            free(raw)
+            return nil
+        }
 
         let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let provider = CGDataProvider(data: Data(raw) as CFData),
-              let cg = CGImage(
+        guard let cg = CGImage(
                 width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
                 bytesPerRow: bytesPerRow, space: srgbSpace,
                 bitmapInfo: CGBitmapInfo(rawValue: info),

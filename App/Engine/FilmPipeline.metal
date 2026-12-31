@@ -64,6 +64,17 @@ struct FilmUniforms {
     float reserved1;
 };
 
+struct FilmTile {
+    uint4 output;   // Core written to the assembled output
+    uint4 exposure; // Core plus exposure texels needed to extract the halo
+    uint4 halation; // Core plus the low-resolution blur and interpolation support
+    uint4 fullSize; // Output width/height followed by full-frame halation width/height
+};
+
+static inline float2 clampScratchPixel(float2 pixel, uint2 size) {
+    return clamp(pixel, float2(0.5f), float2(size) - 0.5f);
+}
+
 static inline float srgbToLinear(float c) {
     return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
 }
@@ -265,14 +276,15 @@ kernel void agxExpose(
     texture2d<float, access::write> outExposure [[texture(1)]],
     constant FilmUniforms& u [[buffer(0)]],
     constant float* p [[buffer(1)]],
+    constant FilmTile& tile [[buffer(2)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    if (gid.x >= outExposure.get_width() || gid.y >= outExposure.get_height()) return;
+    if (any(gid >= tile.exposure.zw)) return;
 
     constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-    float2 outputSize = float2(outExposure.get_width(), outExposure.get_height());
+    float2 outputSize = float2(tile.fullSize.xy);
     float2 srcUV;
-    float3 lin = sourcePixel(inTex, s, gid, outputSize, u, p, srcUV, u.styleMix > 0.0f ? p[317] : 0.0f);
+    float3 lin = sourcePixel(inTex, s, gid + tile.exposure.xy, outputSize, u, p, srcUV, p[317]);
     if (p[7] != 0.0f || p[8] != 0.0f || p[11] != 0.0f || p[12] != 0.0f || p[13] != 0.0f) {
         lin = applyDetail(inTex, s, srcUV, lin, u.isLinearInput, p);
     }
@@ -301,13 +313,15 @@ kernel void agxHalationExtract(
     texture2d<float, access::sample> exposureTex [[texture(0)]],
     texture2d<float, access::write> halationOut [[texture(1)]],
     constant FilmUniforms& u [[buffer(0)]],
+    constant FilmTile& tile [[buffer(1)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    if (gid.x >= halationOut.get_width() || gid.y >= halationOut.get_height()) return;
+    if (any(gid >= tile.halation.zw)) return;
 
-    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-    float2 uv = (float2(gid) + 0.5f) / float2(halationOut.get_width(), halationOut.get_height());
-    float3 e = exposureTex.sample(s, uv).rgb;
+    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
+    float2 uv = (float2(gid + tile.halation.xy) + 0.5f) / float2(tile.fullSize.zw);
+    float2 pixel = uv * float2(tile.fullSize.xy) - float2(tile.exposure.xy);
+    float3 e = exposureTex.sample(s, clampScratchPixel(pixel, tile.exposure.zw)).rgb;
     float3 excess = max(e - float3(u.halationThreshold), float3(0.0f));
     // Soft-clamp extreme HDR ProRAW speculars so halation blooms warmly rather than exploding
     excess = excess / (1.0f + excess * 0.22f);
@@ -321,46 +335,42 @@ constant float HAL_W[9] = {
     0.13298f, 0.12579f, 0.10648f, 0.08066f, 0.05467f, 0.03316f, 0.01799f, 0.00874f, 0.00380f
 };
 
+static inline float3 blurHalation(texture2d<float, access::sample> source, uint2 gid,
+                                 uint4 region, float2 step) {
+    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
+    float2 pixel = float2(gid + region.xy) + 0.5f;
+    float2 origin = float2(region.xy);
+    float3 sum = source.sample(s, pixel - origin).rgb * HAL_W[0];
+    for (int i = 1; i <= 8; i++) {
+        float2 off = float(i) * step;
+        sum += (source.sample(s, clampScratchPixel((pixel + off) - origin, region.zw)).rgb +
+                source.sample(s, clampScratchPixel((pixel - off) - origin, region.zw)).rgb) * HAL_W[i];
+    }
+    return sum;
+}
+
 kernel void agxHalationBlurH(
     texture2d<float, access::sample> srcTex [[texture(0)]],
     texture2d<float, access::write> dstTex [[texture(1)]],
     constant FilmUniforms& u [[buffer(0)]],
+    constant FilmTile& tile [[buffer(1)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    if (gid.x >= dstTex.get_width() || gid.y >= dstTex.get_height()) return;
-    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-    float2 invSize = 1.0f / float2(dstTex.get_width(), dstTex.get_height());
-    float2 uv = (float2(gid) + 0.5f) * invSize;
-    float radScale = max(0.30f, u.halationRadiusScale);
-
-    float3 sum = srcTex.sample(s, uv).rgb * HAL_W[0];
-    for (int i = 1; i <= 8; i++) {
-        float off = float(i) * 1.75f * radScale * invSize.x;
-        sum += (srcTex.sample(s, uv + float2(off, 0.0f)).rgb +
-                srcTex.sample(s, uv - float2(off, 0.0f)).rgb) * HAL_W[i];
-    }
-    dstTex.write(float4(sum, 1.0f), gid);
+    if (any(gid >= tile.halation.zw)) return;
+    float step = 1.75f * max(0.30f, u.halationRadiusScale);
+    dstTex.write(float4(blurHalation(srcTex, gid, tile.halation, float2(step, 0.0f)), 1.0f), gid);
 }
 
 kernel void agxHalationBlurV(
     texture2d<float, access::sample> srcTex [[texture(0)]],
     texture2d<float, access::write> dstTex [[texture(1)]],
     constant FilmUniforms& u [[buffer(0)]],
+    constant FilmTile& tile [[buffer(1)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    if (gid.x >= dstTex.get_width() || gid.y >= dstTex.get_height()) return;
-    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-    float2 invSize = 1.0f / float2(dstTex.get_width(), dstTex.get_height());
-    float2 uv = (float2(gid) + 0.5f) * invSize;
-    float radScale = max(0.30f, u.halationRadiusScale);
-
-    float3 sum = srcTex.sample(s, uv).rgb * HAL_W[0];
-    for (int i = 1; i <= 8; i++) {
-        float off = float(i) * 1.75f * radScale * invSize.y;
-        sum += (srcTex.sample(s, uv + float2(0.0f, off)).rgb +
-                srcTex.sample(s, uv - float2(0.0f, off)).rgb) * HAL_W[i];
-    }
-    dstTex.write(float4(sum, 1.0f), gid);
+    if (any(gid >= tile.halation.zw)) return;
+    float step = 1.75f * max(0.30f, u.halationRadiusScale);
+    dstTex.write(float4(blurHalation(srcTex, gid, tile.halation, float2(0.0f, step)), 1.0f), gid);
 }
 
 static inline float adjustedCurve(float x, constant float* points) {
@@ -491,17 +501,19 @@ kernel void agxDevelopAndPrint(
     device const float* paperBaseD [[buffer(8)]],          // 41
     device const float* viewXYZ [[buffer(9)]],             // 3 * 41 row-major
     constant float* p [[buffer(10)]],
-    uint2 gid [[thread_position_in_grid]]
+    constant FilmTile& tile [[buffer(11)]],
+    uint2 localID [[thread_position_in_grid]]
 ) {
-    uint W = outTex.get_width();
-    uint H = outTex.get_height();
-    if (gid.x >= W || gid.y >= H) return;
+    if (any(localID >= tile.output.zw)) return;
+    uint2 gid = localID + tile.output.xy;
+    uint W = tile.fullSize.x;
+    uint H = tile.fullSize.y;
 
     if (u.styleMix <= 0.0f) {
         outTex.write(float4(blendStyle(float3(0.0f), source, gid, float2(W,H), u, p),1.0f),gid);
         return;
     }
-    float3 filmE = exposureTex.read(gid).rgb;
+    float3 filmE = exposureTex.read(gid - tile.exposure.xy).rgb;
 
     if (p[147] != 0.0f) {
         float3 base = float3(linearToSrgb(filmE.r),linearToSrgb(filmE.g),linearToSrgb(filmE.b));
@@ -511,9 +523,10 @@ kernel void agxDevelopAndPrint(
     }
     // 1. Physical optical halation reflected from film base BEFORE H&D curve
     if (u.halationStrength > 0.001f) {
-        constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+        constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
         float2 uv = (float2(gid) + 0.5f) / float2(W, H);
-        float3 hal = halationTex.sample(s, uv).rgb;
+        float2 halPixel = uv * float2(tile.fullSize.zw) - float2(tile.halation.xy);
+        float3 hal = halationTex.sample(s, clampScratchPixel(halPixel, tile.halation.zw)).rgb;
         float halLum = dot(hal, float3(0.55f, 0.35f, 0.10f));
         float3 scatter = (u.isBW != 0)
             ? float3(halLum) * 0.45f
