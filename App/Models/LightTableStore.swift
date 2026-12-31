@@ -146,8 +146,9 @@ final class LightTableStore: ObservableObject {
             if let jpeg = img.jpegData(compressionQuality: 0.85) {
                 try? jpeg.write(to: dstURL, options: .atomic)
             }
+            let finalImg = img
             await MainActor.run {
-                self.thumbnails[frameId] = img
+                self.thumbnails[frameId] = finalImg
             }
         }
     }

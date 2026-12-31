@@ -151,7 +151,7 @@ final class CameraController: NSObject, ObservableObject {
         videoOut.setSampleBufferDelegate(self, queue: videoQueue)
         if session.canAddOutput(videoOut) {
             session.addOutput(videoOut)
-            if let conn = videoOut.connection(withMediaType: .video) {
+            if let conn = videoOut.connection(with: .video) {
                 if conn.isVideoRotationAngleSupported(90) {
                     conn.videoRotationAngle = 90
                 }
@@ -165,7 +165,7 @@ final class CameraController: NSObject, ObservableObject {
             if photoOutput.isAppleProRAWSupported {
                 photoOutput.isAppleProRAWEnabled = true
             }
-            if let conn = photoOutput.connection(withMediaType: .video),
+            if let conn = photoOutput.connection(with: .video),
                conn.isVideoRotationAngleSupported(90) {
                 conn.videoRotationAngle = 90
             }
