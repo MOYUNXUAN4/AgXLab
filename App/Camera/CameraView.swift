@@ -58,7 +58,9 @@ struct CameraView: View {
             #if DEBUG && targetEnvironment(simulator)
             let args = ProcessInfo.processInfo.arguments
             if args.contains("-demo-manual") { camera.setManualMode(true); activeRecipe.showDateImprint = true }
-            if args.contains("-demo-editor") && store.frames.isEmpty {
+            if args.contains("-demo-cabinet"), let first = store.frames.first {
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { onOpenFrame(first) }
+            } else if (args.contains("-demo-editor") || args.contains("-demo-cabinet")) && store.frames.isEmpty {
                 camera.capturePhoto { data, _ in
                     var demo = activeRecipe
                     demo.showDateImprint = true
@@ -522,6 +524,9 @@ struct LiveMetalViewfinder: UIViewRepresentable {
         let camera: CameraController
         var recipe: DevelopRecipe
         private let commandQueue: MTLCommandQueue?
+        private var lastFrame: UInt64?
+        private var nextPowerCheck: CFTimeInterval = 0
+        private let available = DispatchSemaphore(value: 2)
 
         init(camera: CameraController, recipe: DevelopRecipe) {
             self.camera = camera
@@ -532,9 +537,26 @@ struct LiveMetalViewfinder: UIViewRepresentable {
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
         func draw(in view: MTKView) {
-            guard let pb = camera.latestPixelBuffer,
-                  let drawable = view.currentDrawable,
-                  let cb = commandQueue?.makeCommandBuffer() else { return }
+            let now = CACurrentMediaTime()
+            if now >= nextPowerCheck {
+                nextPowerCheck = now + 1
+                let system = ProcessInfo.processInfo
+                let fps = PreviewRate.target(thermal: system.thermalState, lowPower: system.isLowPowerModeEnabled,
+                                             neural: recipe.post.nightDenoise > 0)
+                if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
+            }
+            guard let frame = camera.previewFrame, frame.number != lastFrame,
+                  available.wait(timeout: .now()) == .success else { return }
+            guard let drawable = view.currentDrawable,
+                  let cb = commandQueue?.makeCommandBuffer() else {
+                available.signal()
+                return
+            }
+            let pb = frame.pixel
+            lastFrame = frame.number
+            cb.addCompletedHandler { [available, pb] _ in
+                withExtendedLifetime(pb) { available.signal() }
+            }
 
             FilmEngine.shared.renderLiveFrame(
                 pixelBuffer: pb,
@@ -811,9 +833,7 @@ struct FilmStockSheet: View {
                                                 dismiss()
                                             } label: {
                                                 HStack(spacing: 10) {
-                                                    RoundedRectangle(cornerRadius: 3)
-                                                        .fill(stock.accentColor)
-                                                        .frame(width: 6, height: 44)
+                                                    FilmCartridge(stock: stock, width: 36)
 
                                                     VStack(alignment: .leading, spacing: 3) {
                                                         Text(stock.shortCode)
@@ -879,5 +899,12 @@ struct FilmStockSheet: View {
                 )
         }
         .buttonStyle(.plain)
+    }
+}
+
+enum PreviewRate {
+    static func target(thermal: ProcessInfo.ThermalState, lowPower: Bool, neural: Bool) -> Int {
+        if thermal == .critical { return 15 }
+        return lowPower || neural || thermal == .serious || thermal == .fair ? 30 : 60
     }
 }

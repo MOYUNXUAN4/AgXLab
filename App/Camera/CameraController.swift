@@ -53,6 +53,13 @@ final class CameraController: NSObject, ObservableObject {
     private var isConfigured = false
 
     private let pixelBufferLock = NSLock()
+    private var frameNumber: UInt64 = 0
+    var previewFrame: (pixel: CVPixelBuffer, number: UInt64)? {
+        pixelBufferLock.lock()
+        defer { pixelBufferLock.unlock() }
+        guard let pixel = _latestPixelBuffer else { return nil }
+        return (pixel, frameNumber)
+    }
     private var _latestPixelBuffer: CVPixelBuffer?
     private var activeCaptureDelegate: PhotoCaptureDelegate?
 
@@ -600,6 +607,7 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         pixelBufferLock.lock()
+        frameNumber &+= 1
         _latestPixelBuffer = pb
         pixelBufferLock.unlock()
     }

@@ -67,7 +67,7 @@ jobs:
           xcrun simctl boot "$SIM_ID" || true
           sleep 6
           xcrun simctl install "$SIM_ID" build/TestData/Build/Products/Debug-iphonesimulator/AgXLab.app
-          for body in camera manual editor; do
+          for body in camera manual editor cabinet; do
             xcrun simctl launch --terminate-running-process "$SIM_ID" com.moyunxuan.agxlab "-demo-$body"
             sleep 7
             xcrun simctl io "$SIM_ID" screenshot "build/screens/$body.png"

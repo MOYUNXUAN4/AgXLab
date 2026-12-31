@@ -216,8 +216,10 @@ static inline float3 applyDetail(
     return max(result, float3(0.0f));
 }
 
+#include "NightModel.h"
+
 static inline float3 sourcePixel(texture2d<float, access::sample> inTex, sampler s,
-    uint2 gid, float2 outputSize, constant FilmUniforms& u, constant float* p, thread float2& srcUV) {
+    uint2 gid, float2 outputSize, constant FilmUniforms& u, constant float* p, thread float2& srcUV, float night = 0.0f) {
     float2 uv = (float2(gid) + 0.5f) / outputSize;
     if (p[14] != 0.0f || p[15] > 1.0f || p[16] != 0.0f || p[17] != 0.0f || p[18] != 0.0f || p[19] != 0.0f) {
         uv = transformUV(uv, outputSize.x / outputSize.y, p);
@@ -225,6 +227,7 @@ static inline float3 sourcePixel(texture2d<float, access::sample> inTex, sampler
     srcUV = u.cropRect.xy + uv * u.cropRect.zw;
 
     float3 lin = decodeInput(inTex.sample(s, srcUV).rgb, u.isLinearInput);
+    if (night > 0.0f) lin = nightPixel(inTex, s, srcUV, lin, u.isLinearInput, night);
     // Source samples use the same inverse projection as the target, before film and grain.
     float2 gateUV = (float2(gid) + 0.5f) / outputSize;
     for (int i = 0; i < min(int(p[148]), 24); ++i) {
@@ -237,6 +240,7 @@ static inline float3 sourcePixel(texture2d<float, access::sample> inTex, sampler
         sampleUV = transformUV(sampleUV, outputSize.x / outputSize.y, p);
         float2 coord = u.cropRect.xy + saturate(sampleUV) * u.cropRect.zw;
         float3 patch = decodeInput(inTex.sample(s,coord).rgb, u.isLinearInput);
+        if (night > 0.0f) patch = nightPixel(inTex, s, coord, patch, u.isLinearInput, night);
         lin = mix(lin, patch, spot[6]*(1.0f-smoothstep(radius*(1.0f-max(spot[5],0.001f)),radius,dist)));
     }
     return lin;
@@ -268,7 +272,7 @@ kernel void agxExpose(
     constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 outputSize = float2(outExposure.get_width(), outExposure.get_height());
     float2 srcUV;
-    float3 lin = sourcePixel(inTex, s, gid, outputSize, u, p, srcUV);
+    float3 lin = sourcePixel(inTex, s, gid, outputSize, u, p, srcUV, u.styleMix > 0.0f ? p[317] : 0.0f);
     if (p[7] != 0.0f || p[8] != 0.0f || p[11] != 0.0f || p[12] != 0.0f || p[13] != 0.0f) {
         lin = applyDetail(inTex, s, srcUV, lin, u.isLinearInput, p);
     }

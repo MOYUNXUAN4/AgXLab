@@ -9,6 +9,11 @@ struct LocalAdjustment: Codable, Equatable {
 }
 
 struct PostAdjustments: Codable, Equatable {
+    private var nightAmount: Float?
+    var nightDenoise: Float {
+        get { min(1, max(0, nightAmount ?? 0)) }
+        set { nightAmount = newValue > 0 ? min(1, newValue) : nil }
+    }
     var neutralBase = false
     var originalAspect = false
     var spots: [CloneSpot] = []
@@ -65,6 +70,7 @@ struct PostAdjustments: Codable, Equatable {
         p.append(Float(marks.count))
         for mark in marks { p += mark.values }
         p += Array(repeating: Float.zero, count: (24 - marks.count) * 7)
+        p.append(nightDenoise)
         return p
     }
 

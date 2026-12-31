@@ -6,7 +6,7 @@ final class AgXLabTests: XCTestCase {
 
     func testPostLayoutAndPersistence() throws {
         var recipe = DevelopRecipe()
-        XCTAssertEqual(recipe.post.metalValues.count, 317)
+        XCTAssertEqual(recipe.post.metalValues.count, 318)
         XCTAssertEqual(recipe.post.metalValues[29], 0)
         recipe.post.curves[3][2] = 0.7
         recipe.post.mixer[7][2] = -0.4
@@ -280,6 +280,64 @@ final class AgXLabTests: XCTestCase {
 
         reloaded.deletePreset(id: saved.id)
         XCTAssertEqual(reloaded.presets.count, initialCount)
+    }
+
+    func testPreviewRate() {
+        XCTAssertEqual(PreviewRate.target(thermal: .nominal, lowPower: false, neural: false), 60)
+        XCTAssertEqual(PreviewRate.target(thermal: .nominal, lowPower: true, neural: false), 30)
+        XCTAssertEqual(PreviewRate.target(thermal: .serious, lowPower: false, neural: false), 30)
+        XCTAssertEqual(PreviewRate.target(thermal: .critical, lowPower: true, neural: true), 15)
+    }
+
+    func testNightSuppressesNoiseOnFlatDarkPatch() throws {
+        guard FilmEngine.shared.device != nil else { throw XCTSkip("Metal unavailable") }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let patch = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64), format: format).image { ctx in
+            var state: UInt32 = 17
+            for y in 0..<64 {
+                for x in 0..<64 {
+                    state = 1664525 &* state &+ 1013904223
+                    UIColor(white: CGFloat(32 + (state >> 27)) / 255, alpha: 1).setFill()
+                    ctx.fill(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+        }
+        let input = try XCTUnwrap(patch.cgImage)
+        func variance(_ amount: Float) throws -> Double {
+            var recipe = DevelopRecipe()
+            recipe.post.neutralBase = true
+            recipe.post.nightDenoise = amount
+            let out = try XCTUnwrap(FilmEngine.shared.develop(image: input, recipe: recipe, applyCrop: false)?.cgImage)
+            let data = try XCTUnwrap(out.dataProvider?.data)
+            let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+            var sum = 0.0, squares = 0.0
+            for i in 0..<4096 {
+                let value = Double(bytes[i*4])
+                sum += value
+                squares += value * value
+            }
+            withExtendedLifetime(data) {}
+            return squares / 4096 - pow(sum / 4096, 2)
+        }
+        let before = try variance(0)
+        XCTAssertGreaterThan(before, 1)
+        XCTAssertLessThan(try variance(1), before * 0.8)
+    }
+
+    func testNightRecipeMigration() throws {
+        var post = PostAdjustments()
+        post.shadows = 0.35
+        let legacy = try JSONEncoder().encode(post)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("nightAmount"))
+        var restored = try JSONDecoder().decode(PostAdjustments.self, from: legacy)
+        XCTAssertEqual(restored.nightDenoise, 0)
+        restored.nightDenoise = 0.7
+        let saved = try JSONDecoder().decode(PostAdjustments.self, from: JSONEncoder().encode(restored))
+        XCTAssertEqual(saved.metalValues[317], 0.7)
+        XCTAssertEqual(saved.shadows, 0.35)
+        restored.nightDenoise = 0
+        XCTAssertEqual(restored, post)
     }
 
     func testMetalDevelopWithGamutAndGaugeIfGPUAvailable() {

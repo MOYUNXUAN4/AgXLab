@@ -45,7 +45,7 @@ struct GradingPanel: View {
         case "混色": return "先选一种已有颜色，再调整它的色相、浓淡和明暗。"
         case "分级": return "为阴影、中间调或高光加色。沿色轮选色，离中心越远，颜色越浓。"
         case "效果": return "纹理和清晰度突出质感。去朦胧增强远处反差，暗角调整边缘亮度。"
-        case "细节": return "锐化让边缘更清楚。明度降噪减少粗糙感，颜色降噪减少彩色斑点。"
+        case "细节": return "夜景 AI 在手机上先处理暗部噪点，再模拟胶片颗粒。建议从 40% 开始，纹理太软就往回调。"
         case "蒙版": return "用径向选取圆形区域，用线性从一侧渐变。拖动预览定位，羽化让边缘过渡更柔和。"
         case "几何": return "用旋转拉正地平线，用透视修正倾斜的线条。缩放和偏移可重新安排构图。"
         default: return ""
@@ -78,6 +78,15 @@ struct GradingPanel: View {
             slider("去朦胧", $recipe.post.dehaze)
             slider("暗角", $recipe.post.vignette)
         case "细节":
+            slider("夜景 AI 降噪", $recipe.post.nightDenoise, range: 0...1)
+            HStack {
+                ForEach([0, 40, 70, 100], id: \.self) { amount in
+                    option(amount == 0 ? "关闭" : "\(amount)%",
+                           active: Int((recipe.post.nightDenoise * 100).rounded()) == amount) {
+                        recipe.post.nightDenoise = Float(amount) / 100
+                    }
+                }
+            }
             slider("锐化", $recipe.post.sharpness, range: 0...1)
             slider("明度降噪", $recipe.post.noise, range: 0...1)
             slider("颜色降噪", $recipe.post.colorNoise, range: 0...1)
