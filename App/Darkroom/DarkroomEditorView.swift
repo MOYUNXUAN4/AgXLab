@@ -671,7 +671,7 @@ struct DarkroomEditorView: View {
         case .frame:
             ScrollView {
                 VStack(spacing: 12) {
-                    HStack(spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                         ForEach(FilmAspectRatio.allCases) { ratio in
                             let active = recipe.aspectRatio == ratio
                             Button {

@@ -2,7 +2,6 @@ import AVFoundation
 import MetalKit
 import SwiftUI
 
-/// Live 60 FPS Metal GPU film viewfinder + Leica/LUMI-inspired mechanical camera deck.
 struct CameraView: View {
     @ObservedObject var store: LightTableStore
     @Binding var activeRecipe: DevelopRecipe
@@ -19,12 +18,15 @@ struct CameraView: View {
     @StateObject private var camera = CameraController()
     @State private var showStockSheet = false
     @State private var showQuickLab = false
-    @State private var showGrid = true
+    @AppStorage("finder.grid") private var showGrid = true
+    @AppStorage("finder.body") private var style: CameraBodyStyle = .hasselblad
+    @AppStorage("finder.reverse") private var reverse = true
+    @AppStorage("finder.landscape") private var landscape = false
+    private var mirrored: Bool { style.waist && reverse && camera.cameraPosition == .back }
     @State private var shutterFlash = false
     @State private var activeManualDial: ManualDialKind = .shutter
 
-    private let brass = Color(red: 0.92, green: 0.68, blue: 0.28)
-    private let leicaRed = Color(red: 0.86, green: 0.22, blue: 0.18)
+    private var brass: Color { style.accent }
 
     private var currentStock: FilmStock {
         FilmPack.shared.film(id: activeRecipe.filmId)
@@ -35,46 +37,19 @@ struct CameraView: View {
         case .full35: return 2.0 / 3.0
         case .fourThree: return 3.0 / 4.0
         case .square6x6: return 1.0
+        case .rbPortrait: return 6.0 / 7.0
+        case .rbLandscape: return 7.0 / 6.0
         case .xpan: return 65.0 / 24.0
         }
     }
 
     var body: some View {
         ZStack {
-            Color(red: 0.04, green: 0.04, blue: 0.048).ignoresSafeArea()
-
+            LinearGradient(colors: [Color(white:0.16), Color(white:0.045), Color(white:0.10)], startPoint:.top, endPoint:.bottom).ignoresSafeArea()
             VStack(spacing: 0) {
                 topMechanicalBar
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                    .padding(.bottom, 8)
-
-                // Optical viewfinder stage
-                ZStack {
-                    Color.black
-
-                    viewfinderStage
-                        .aspectRatio(viewfinderAspect, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                        )
-                        .overlay {
-                            if shutterFlash {
-                                Color.black.opacity(0.85)
-                            }
-                        }
-                        .animation(.easeOut(duration: 0.12), value: shutterFlash)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 8)
-
-                // Lens selector + Film Gauge pill strip
+                finder
                 zoomAndGaugeBar
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
-
                 // Bottom mechanical control deck
                 bottomDeck
                     .padding(.horizontal, 14)
@@ -82,7 +57,14 @@ struct CameraView: View {
             }
         }
         .onAppear {
+            style.apply(to: &activeRecipe, landscape: landscape)
             camera.requestAndStart()
+        }
+        .onChange(of: activeRecipe.aspectRatio) { _, _ in checkFormat() }
+        .onChange(of: activeRecipe.filmGauge) { _, _ in checkFormat() }
+        .tint(brass)
+        .onChange(of: style) { _, next in
+            next.apply(to: &activeRecipe, landscape: landscape)
         }
         .onDisappear {
             camera.stopSession()
@@ -99,125 +81,108 @@ struct CameraView: View {
         }
     }
 
-    private var topMechanicalBar: some View {
-        HStack(spacing: 6) {
-            // Film Canister selector pill
-            Button {
-                showStockSheet = true
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(currentStock.accentColor)
-                        .frame(width: 8, height: 8)
-                    Text(currentStock.shortCode)
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.55))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule()
-                        .fill(Color(white: 0.12))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
-                )
-            }
-            .buttonStyle(.plain)
+    private func checkFormat() {
+        var expected = activeRecipe
+        style.apply(to: &expected, landscape: landscape)
+        if expected != activeRecipe { style = .custom }
+    }
 
-            Spacer(minLength: 2)
-
-            // Aspect ratio cycle button
-            Button {
-                let all = FilmAspectRatio.allCases
-                if let idx = all.firstIndex(of: activeRecipe.aspectRatio) {
-                    activeRecipe.aspectRatio = all[(idx + 1) % all.count]
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                }
-            } label: {
-                Text(activeRecipe.aspectRatio.rawValue)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.13)))
+    private var finder: some View {
+        GeometryReader { geo in
+            let d: CGFloat = style.waist ? 19 : 8
+            let w = max(1, min(geo.size.width-2*d, (geo.size.height-2*d)*viewfinderAspect))
+            let h = w / viewfinderAspect
+            ZStack {
+                FinderHousing(style: style, inset: d)
+                viewfinderStage
+                    .frame(width:w,height:h)
+                    .background(.black)
+                    .clipped()
+                    .overlay { if shutterFlash { Color.black.opacity(0.92) } }
+                    .animation(.easeOut(duration:0.12),value:shutterFlash)
             }
-            .buttonStyle(.plain)
-
-            // Manual Shutter/ISO/Focus mode toggle
-            Button {
-                camera.setManualMode(!camera.isManualMode)
-                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-            } label: {
-                Text(camera.isManualMode ? "M" : "A")
-                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                    .foregroundStyle(camera.isManualMode ? .black : .white.opacity(0.75))
-                    .frame(width: 26, height: 26)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(camera.isManualMode ? brass : Color(white: 0.13))
-                    )
-            }
-            .buttonStyle(.plain)
-
-            // ProRAW toggle (visible when iPhone Pro rear camera supports ProRAW)
-            if camera.supportsProRAW {
-                Button {
-                    camera.useProRAW.toggle()
-                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                } label: {
-                    Text("RAW")
-                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                        .foregroundStyle(camera.useProRAW ? .black : .white.opacity(0.55))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(camera.useProRAW ? brass : Color(white: 0.13))
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-
-            // Quartz date imprint toggle
-            Button {
-                activeRecipe.showDateImprint.toggle()
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } label: {
-                Image(systemName: "calendar.badge.clock")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(activeRecipe.showDateImprint ? Color(red: 1.0, green: 0.52, blue: 0.16) : .white.opacity(0.55))
-                    .frame(width: 28, height: 26)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.13)))
-            }
-            .buttonStyle(.plain)
-
-            // Grid overlay toggle
-            Button {
-                showGrid.toggle()
-            } label: {
-                Image(systemName: "grid")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(showGrid ? brass : .white.opacity(0.5))
-                    .frame(width: 28, height: 26)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.13)))
-            }
-            .buttonStyle(.plain)
-
-            // Flash toggle
-            Button {
-                camera.toggleFlash()
-            } label: {
-                Image(systemName: flashIconName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(camera.flashMode == .off ? .white.opacity(0.5) : brass)
-                    .frame(width: 28, height: 26)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.13)))
-            }
-            .buttonStyle(.plain)
+            .frame(width:w+2*d,height:h+2*d)
+            .position(x:geo.size.width/2,y:geo.size.height/2)
         }
+        .padding(.horizontal,10)
+    }
+
+    private var topMechanicalBar: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(CameraBodyStyle.allCases) { item in
+                    Button {
+                        style = item
+                        item.apply(to: &activeRecipe, landscape: landscape)
+                        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                    } label: {
+                        Label(item.name, systemImage: style == item ? "checkmark" : "camera")
+                    }
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Capsule().fill(brass).frame(width: 3, height: 31)
+                    VStack(alignment:.leading,spacing:2) {
+                        Text(style.name).font(.system(size:18,weight:.bold,design:style == .hasselblad ? .serif : .default))
+                        Text("\(activeRecipe.filmGauge.shortLabel)  ·  \(activeRecipe.aspectRatio.rawValue)  \(style.waist ? "腰平" : "眼平")")
+                            .font(.system(size:10,weight:.medium,design:.monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Image(systemName:"chevron.down").font(.caption2)
+                }
+                .frame(minHeight:48)
+            }.accessibilityLabel("切换机身，\(style.name)")
+            Spacer(minLength:0)
+            Button { showStockSheet = true } label: {
+                HStack(spacing:5) {
+                    RoundedRectangle(cornerRadius:1).fill(currentStock.accentColor).frame(width:6,height:18)
+                    Text(currentStock.shortCode).font(.system(size:12,weight:.bold,design:.monospaced))
+                }
+                .padding(7).background(.black.opacity(0.5),in:RoundedRectangle(cornerRadius:4))
+                .frame(minHeight:44)
+            }.accessibilityLabel("更换胶卷，\(currentStock.name)")
+            settingsMenu
+        }
+        .lineLimit(1).minimumScaleFactor(0.68)
+        .buttonStyle(.plain).foregroundStyle(.white)
+        .padding(.horizontal,14).padding(.vertical,4)
+    }
+
+    private var settingsMenu: some View {
+        Menu {
+            Section("取景") {
+                Toggle("构图网格",isOn:$showGrid)
+                if style.waist {
+                    Toggle("后置腰平左右反像（仅预览）",isOn:$reverse)
+                }
+                Menu("自由画幅") {
+                    ForEach(FilmAspectRatio.allCases) { ratio in
+                        Button(ratio.rawValue) {
+                            style = .custom
+                            activeRecipe.aspectRatio = ratio
+                        }
+                    }
+                }
+                Menu("自由底片规格") {
+                    ForEach(FilmGauge.allCases) { gauge in
+                        Button(gauge.displayName) {
+                            style = .custom
+                            activeRecipe.filmGauge = gauge
+                        }
+                    }
+                }
+            }
+            Section("拍摄") {
+                if camera.supportsProRAW { Toggle("Apple ProRAW",isOn:$camera.useProRAW) }
+                Button { camera.toggleFlash() } label: {
+                    Label("闪光灯 · " + (camera.flashMode == .off ? "关闭" : camera.flashMode == .auto ? "自动" : "开启"),systemImage:flashIconName)
+                }
+                Toggle("日期印记",isOn:$activeRecipe.showDateImprint)
+                Toggle("胶片黑边",isOn:$activeRecipe.showFilmBorder)
+            }
+        } label: {
+            Image(systemName:"slider.horizontal.3").frame(width:40,height:44)
+        }.accessibilityLabel("取景与拍摄设置")
     }
 
     private var flashIconName: String {
@@ -268,10 +233,11 @@ struct CameraView: View {
                     }
                 } else {
                     LiveMetalViewfinder(camera: camera, recipe: activeRecipe)
+                        .scaleEffect(x: mirrored ? -1 : 1, y: 1)
                 }
 
-                if showGrid {
-                    ViewfinderGridOverlay()
+                if !camera.permissionDenied {
+                    FinderGlass(bodyStyle: style, showGrid: showGrid)
                 }
 
                 if let pt = camera.focusIndicatorPoint {
@@ -288,64 +254,61 @@ struct CameraView: View {
                     x: max(0, min(1, location.x / max(geo.size.width, 1))),
                     y: max(0, min(1, location.y / max(geo.size.height, 1)))
                 )
-                camera.focus(atNormalizedPoint: norm)
+                camera.focus(atNormalizedPoint: norm, aspect: activeRecipe.aspectRatio, reversed: mirrored)
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
     }
 
     private var zoomAndGaugeBar: some View {
-        HStack(spacing: 8) {
-            // Optical lens stops
-            HStack(spacing: 6) {
-                ForEach(camera.availableZoomStops, id: \.self) { stop in
-                    let selected = abs(camera.zoomFactor - stop) < 0.08
-                    Button {
-                        camera.setZoom(displayFactor: stop)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    } label: {
-                        Text(stop == floor(stop) ? "\(Int(stop))×" : String(format: "%.1f×", stop))
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundStyle(selected ? .black : .white.opacity(0.75))
-                            .frame(width: 34, height: 22)
-                            .background(Capsule().fill(selected ? brass : Color(white: 0.14)))
-                    }
-                    .buttonStyle(.plain)
+        HStack(spacing: 2) {
+            Button { camera.setManualMode(!camera.isManualMode) } label: {
+                Text(camera.isManualMode ? "M" : "A").font(.headline)
+                    .foregroundStyle(brass).frame(width:38,height:44)
+            }.accessibilityLabel(camera.isManualMode ? "手动曝光" : "自动曝光")
+            if style == .rb67 {
+                Button {
+                    landscape.toggle()
+                    style.apply(to:&activeRecipe,landscape:landscape)
+                    UIImpactFeedbackGenerator(style:.rigid).impactOccurred()
+                } label: {
+                    Image(systemName:"rotate.right").frame(width:40,height:44)
+                }.accessibilityLabel("旋转后背，\(activeRecipe.aspectRatio.rawValue)")
+            } else if style.waist && camera.cameraPosition == .back {
+                Button { reverse.toggle() } label: {
+                    Image(systemName:"arrow.left.and.right")
+                        .foregroundStyle(reverse ? brass : .white).frame(width:40,height:44)
+                }.accessibilityLabel(reverse ? "关闭左右反像" : "开启左右反像")
+            }
+            Spacer(minLength:0)
+            ForEach(camera.availableZoomStops, id:\.self) { stop in
+                let selected = abs(camera.zoomFactor - stop) < 0.08
+                Button {
+                    camera.setZoom(displayFactor:stop)
+                    UISelectionFeedbackGenerator().selectionChanged()
+                } label: {
+                    Text(String(format:"%g×",Double(stop)))
+                        .font(.system(size:12,weight:.semibold,design:.monospaced))
+                        .foregroundStyle(selected ? brass : .white.opacity(0.74))
+                        .frame(minWidth:30,maxWidth:42,minHeight:44)
+                        .overlay(alignment:.bottom) {
+                            if selected { Capsule().fill(brass).frame(width:16,height:2).padding(.bottom,8) }
+                        }
                 }
             }
-
-            Divider().frame(height: 14).overlay(Color.white.opacity(0.2))
-
-            // Film Gauge quick switcher (Half-Frame / 135 / 120 / 4x5)
-            Button {
-                let all = FilmGauge.allCases
-                if let idx = all.firstIndex(of: activeRecipe.filmGauge) {
-                    activeRecipe.filmGauge = all[(idx + 1) % all.count]
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Spacer(minLength:0)
+            if camera.supportsProRAW {
+                Button { camera.useProRAW.toggle() } label: {
+                    Text("RAW").font(.system(size:11,weight:.heavy))
+                        .foregroundStyle(camera.useProRAW ? brass : .gray)
+                        .frame(width:37,height:44)
                 }
-            } label: {
-                Text(activeRecipe.filmGauge.displayName)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(brass)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Color(white: 0.13)))
             }
-            .buttonStyle(.plain)
-
-            // Front / Rear camera switch button
-            Button {
-                camera.switchCamera()
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            } label: {
-                Image(systemName: "arrow.triangle.2.circlepath.camera")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 30, height: 22)
-                    .background(Capsule().fill(Color(white: 0.14)))
-            }
-            .buttonStyle(.plain)
+            Button { camera.switchCamera() } label: {
+                Image(systemName:"arrow.triangle.2.circlepath.camera").frame(width:42,height:44)
+            }.accessibilityLabel("切换前后镜头")
         }
+        .padding(.horizontal,8).buttonStyle(.plain)
     }
 
     private var bottomDeck: some View {
@@ -359,7 +322,7 @@ struct CameraView: View {
                     range: -3.0...3.0,
                     step: 0.1,
                     defaultValue: 0.0,
-                    formatValue: { v in String(format: "%+.1f EV", v) }
+                    formatValue: { v in String(format: "%+.1f EV", v) }, accentColor: brass
                 )
             }
 
@@ -396,34 +359,12 @@ struct CameraView: View {
 
                 Spacer()
 
-                // Center: Tactile Leica-style mechanical shutter release
-                Button {
-                    triggerShutter()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color(white: 0.78), Color(white: 0.32)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 3.5
-                            )
-                            .frame(width: 72, height: 72)
-
-                        Circle()
-                            .fill(camera.isCapturing ? leicaRed.opacity(0.6) : leicaRed)
-                            .frame(width: 56, height: 56)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(Color.white.opacity(0.25), lineWidth: 1)
-                            )
-                            .shadow(color: leicaRed.opacity(0.4), radius: 8)
-                    }
+                Button { triggerShutter() } label: {
+                    ReleaseButtonFace(style: style, busy: camera.isCapturing)
                 }
                 .buttonStyle(.plain)
-                .disabled(camera.isCapturing)
+                .accessibilityLabel("拍照")
+                .disabled(camera.isCapturing || camera.permissionDenied)
 
                 Spacer()
 
@@ -435,7 +376,7 @@ struct CameraView: View {
                         Image(systemName: "dial.medium.fill")
                             .font(.system(size: 20))
                             .foregroundStyle(brass)
-                        Text("配方/微调")
+                        Text("配方")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.white.opacity(0.75))
                     }
@@ -555,28 +496,6 @@ struct CameraView: View {
                 store.addFrame(data: data, isProRAW: isRaw, recipe: capturedRecipe)
             }
         }
-    }
-}
-
-/// Subtle ground-glass rule-of-thirds overlay for optical composition.
-private struct ViewfinderGridOverlay: View {
-    var body: some View {
-        GeometryReader { geo in
-            Path { path in
-                let w = geo.size.width
-                let h = geo.size.height
-                path.move(to: CGPoint(x: w / 3, y: 0))
-                path.addLine(to: CGPoint(x: w / 3, y: h))
-                path.move(to: CGPoint(x: 2 * w / 3, y: 0))
-                path.addLine(to: CGPoint(x: 2 * w / 3, y: h))
-                path.move(to: CGPoint(x: 0, y: h / 3))
-                path.addLine(to: CGPoint(x: w, y: h / 3))
-                path.move(to: CGPoint(x: 0, y: 2 * h / 3))
-                path.addLine(to: CGPoint(x: w, y: 2 * h / 3))
-            }
-            .stroke(Color.white.opacity(0.18), lineWidth: 0.7)
-        }
-        .allowsHitTesting(false)
     }
 }
 

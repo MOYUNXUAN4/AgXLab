@@ -3,6 +3,22 @@ import XCTest
 
 final class AgXLabTests: XCTestCase {
 
+    func testCameraBodyFormatsPreserveFilm() {
+        var recipe = DevelopRecipe()
+        let stock = recipe.filmId
+        CameraBodyStyle.hasselblad.apply(to: &recipe, landscape: true)
+        XCTAssertEqual(recipe.aspectRatio, .square6x6)
+        XCTAssertEqual(recipe.filmGauge, .medium120)
+        CameraBodyStyle.rb67.apply(to: &recipe, landscape: true)
+        XCTAssertEqual(recipe.aspectRatio, .rbLandscape)
+        CameraBodyStyle.rb67.apply(to: &recipe, landscape: false)
+        XCTAssertEqual(recipe.aspectRatio, .rbPortrait)
+        CameraBodyStyle.f3.apply(to: &recipe, landscape: false)
+        XCTAssertEqual(recipe.filmGauge, .mm35)
+        XCTAssertEqual(recipe.aspectRatio, .full35)
+        XCTAssertEqual(recipe.filmId, stock)
+    }
+
     func testFilmPackLoadsAll82UpstreamProfiles() {
         let pack = FilmPack.shared
         XCTAssertEqual(pack.wavelengths.count, 41)
@@ -117,6 +133,20 @@ final class AgXLabTests: XCTestCase {
         let xpan = FilmEngine.cropRect(sourceWidth: 1200, sourceHeight: 1600, aspect: .xpan)
         XCTAssertEqual(xpan.z, 1.0, accuracy: 0.001)
         XCTAssertLessThan(xpan.w, 0.35)
+
+        let rbPortrait = FilmEngine.cropRect(sourceWidth: 1200, sourceHeight: 1600, aspect: .rbPortrait)
+        XCTAssertEqual(Double(rbPortrait.z) / Double(rbPortrait.w) * (1200.0 / 1600.0), 6.0 / 7.0, accuracy: 0.005)
+        XCTAssertEqual(rbPortrait.x, 0, accuracy: 0.001)
+        XCTAssertEqual(rbPortrait.y, 0.0625, accuracy: 0.005)
+
+        let rbLandscape = FilmEngine.cropRect(sourceWidth: 1600, sourceHeight: 1200, aspect: .rbLandscape)
+        XCTAssertEqual(Double(rbLandscape.z) / Double(rbLandscape.w) * (1600.0 / 1200.0), 7.0 / 6.0, accuracy: 0.005)
+        XCTAssertEqual(rbLandscape.x, 0.0625, accuracy: 0.005)
+        XCTAssertEqual(rbLandscape.w, 1.0, accuracy: 0.001)
+
+        // Both RB67 gates stay in their named orientation even when the source is rotated.
+        let portraitFromLandscape = FilmEngine.cropRect(sourceWidth: 1600, sourceHeight: 1200, aspect: .rbPortrait)
+        XCTAssertEqual(Double(portraitFromLandscape.z) / Double(portraitFromLandscape.w) * (1600.0 / 1200.0), 6.0 / 7.0, accuracy: 0.005)
     }
 
     func testFilmBorderContactSheetAndDateImprintRendering() {

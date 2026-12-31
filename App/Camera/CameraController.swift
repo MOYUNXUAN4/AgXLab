@@ -389,7 +389,15 @@ final class CameraController: NSObject, ObservableObject {
         #endif
     }
 
-    func focus(atNormalizedPoint pt: CGPoint) {
+    func focus(atNormalizedPoint pt: CGPoint, aspect: FilmAspectRatio, reversed: Bool) {
+        var source = CGPoint(x: reversed ? 1 - pt.x : pt.x, y: pt.y)
+        if let buffer = latestPixelBuffer {
+            let crop = FilmEngine.cropRect(sourceWidth: CVPixelBufferGetWidth(buffer),
+                                           sourceHeight: CVPixelBufferGetHeight(buffer), aspect: aspect)
+            source.x = CGFloat(crop.x) + source.x * CGFloat(crop.z)
+            source.y = CGFloat(crop.y) + source.y * CGFloat(crop.w)
+        }
+        let sensorPt = CGPoint(x: source.y, y: cameraPosition == .front ? source.x : 1 - source.x)
         DispatchQueue.main.async {
             self.focusIndicatorPoint = pt
             self.isManualFocus = false
@@ -402,7 +410,6 @@ final class CameraController: NSObject, ObservableObject {
         #if !targetEnvironment(simulator)
         sessionQueue.async {
             guard let device = self.currentDevice else { return }
-            let sensorPt = CGPoint(x: pt.y, y: 1.0 - pt.x)
             do {
                 try device.lockForConfiguration()
                 if device.isFocusPointOfInterestSupported {

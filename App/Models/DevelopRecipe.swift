@@ -5,6 +5,8 @@ enum FilmAspectRatio: String, Codable, CaseIterable, Identifiable {
     case full35 = "3:2"
     case fourThree = "4:3"
     case square6x6 = "6×6"
+    case rbPortrait = "6:7"
+    case rbLandscape = "7:6"
     case xpan = "65:24"
 
     var id: String { rawValue }
@@ -15,6 +17,8 @@ enum FilmAspectRatio: String, Codable, CaseIterable, Identifiable {
         case .full35: 3.0 / 2.0
         case .fourThree: 4.0 / 3.0
         case .square6x6: 1.0
+        case .rbPortrait: 6.0 / 7.0
+        case .rbLandscape: 7.0 / 6.0
         case .xpan: 65.0 / 24.0
         }
     }

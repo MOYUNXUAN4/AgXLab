@@ -145,7 +145,7 @@ final class FilmEngine {
         guard sourceWidth > 0, sourceHeight > 0 else { return SIMD4(0, 0, 1, 1) }
         let srcRatio = Double(sourceWidth) / Double(sourceHeight)
         let target: Double
-        if aspect == .xpan {
+        if aspect == .xpan || aspect == .rbPortrait || aspect == .rbLandscape {
             target = aspect.landscapeRatio
         } else {
             target = sourceWidth >= sourceHeight ? aspect.landscapeRatio : (1.0 / aspect.landscapeRatio)
