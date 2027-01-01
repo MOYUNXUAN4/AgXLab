@@ -19,6 +19,30 @@ extension DarkroomPreset {
             edit(&r)
             result.append(DarkroomPreset(id:UUID(),name:name,createdAt:Date(),recipe:r,note:guide))
         }
+        add("Lumi 400 · 轻盈柔光","kodak_portra_400",100,"专为手机压缩照片调校的轻盈现代扫描风格：晴天粉蓝天空与鲜活绿草通透轻快、日落蓝粉晚霞柔和细腻、阴影干净无电影偏色。") {
+            $0.renderMode = .modernFilm
+            $0.exposureEV = -0.14
+            $0.temperatureK = 5920
+            $0.paperContrast = 1.08
+            $0.dirCoupler = 0.45
+            $0.latitude = 0.85
+            $0.grain = 0.24
+            $0.halation = 0.08
+            $0.post.saturation = -0.02
+            $0.post.vibrance = -0.12
+            $0.post.curves[0] = [0.036, 0.185, 0.515, 0.765, 0.895]
+            $0.post.mixer = [
+                [0, 0.04, 0],
+                [0, 0.14, 0],
+                [0.04, 0.04, 0.04],
+                [0.02, 0.24, 0.05],
+                [0.06, -0.06, 0.06],
+                [-0.02, -0.10, 0.26],
+                [0, 0, 0],
+                [0, 0, 0]
+            ]
+            $0.post.grading[0] = [0.42, 0.04, 0]
+        }
         add("现代晴光 · 扫描 400","kodak_portra_400",100,"41 波段光学负片扫描 + 边缘保护暗房宽容度（零后期偏色补丁）：晴天蓝天草地通透轻盈、日落蓝粉晚霞完整保留、暗部树林与建筑细节自然。") {
             $0.renderMode = .modernFilm
             $0.exposureEV = 0.22

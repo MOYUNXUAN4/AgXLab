@@ -418,7 +418,7 @@ final class LightTableStore: ObservableObject {
     }
 
     private func loadPresets() {
-        let marker = baseURL.appendingPathComponent("starter-recipes-v19")
+        let marker = baseURL.appendingPathComponent("starter-recipes-v20")
         let catalog = DarkroomPreset.starterRecipes()
         if let data = try? Data(contentsOf: presetsURL) {
             guard let existing = try? JSONDecoder().decode([DarkroomPreset].self,from:data) else { return }
