@@ -18,6 +18,100 @@ extension DarkroomPreset {
             edit(&r)
             result.append(DarkroomPreset(id:UUID(),name:name,createdAt:Date(),recipe:r,note:guide))
         }
+        add("晴日空气 · 高动态 400","kodak_portra_400",76,"明亮通透、高动态宽容度、奶油高光与鲜活绿蓝。适合晴天街拍、日常与旅行直出。") {
+            $0.paperId = "fujifilm_crystal_archive_typeii"
+            $0.exposureEV = 0.45
+            $0.temperatureK = 5650
+            $0.paperContrast = 0.96
+            $0.printExposureEV = -0.08
+            $0.dirCoupler = 0.55
+            $0.grain = 0.28
+            $0.halation = 0.10
+            $0.post.contrast = 0.04
+            $0.post.highlights = -0.26
+            $0.post.shadows = 0.30
+            $0.post.whites = -0.08
+            $0.post.blacks = -0.22
+            $0.post.vibrance = 0.16
+            $0.post.saturation = 0.02
+            $0.post.curves[0] = [0.015, 0.275, 0.555, 0.78, 0.90]
+            $0.post.curves[1] = [0.015, 0.25, 0.50, 0.75, 1.0]
+            $0.post.mixer = [
+                [0, 0.04, 0.04],
+                [-0.03, 0.06, 0.08],
+                [0.02, 0.06, 0.08],
+                [0.04, 0.24, 0.14],
+                [0.16, 0.06, 0.04],
+                [-0.04, 0.22, 0.06],
+                [0, 0, 0],
+                [0, 0, 0]
+            ]
+            $0.post.grading[2] = [0.11, 0.07, 0]
+        }
+        add("奶油晴空 · 明亮人像","kodak_portra_160",72,"肤色暖润通透、暗部轻盈柔和、高光奶油般过渡。适合逆光人像、咖啡馆与晴日扫街。") {
+            $0.paperId = "fujifilm_crystal_archive_typeii"
+            $0.exposureEV = 0.38
+            $0.temperatureK = 5850
+            $0.tint = 0.02
+            $0.paperContrast = 0.95
+            $0.printExposureEV = -0.06
+            $0.dirCoupler = 0.48
+            $0.filmGauge = .medium120
+            $0.grain = 0.22
+            $0.halation = 0.12
+            $0.post.contrast = -0.02
+            $0.post.highlights = -0.30
+            $0.post.shadows = 0.28
+            $0.post.whites = -0.10
+            $0.post.blacks = -0.16
+            $0.post.vibrance = 0.12
+            $0.post.saturation = -0.02
+            $0.post.curves[0] = [0.030, 0.28, 0.555, 0.77, 0.89]
+            $0.post.curves[1] = [0.015, 0.25, 0.50, 0.75, 1.0]
+            $0.post.mixer = [
+                [0, 0.04, 0.04],
+                [-0.04, 0.06, 0.12],
+                [0.02, 0.04, 0.06],
+                [0.04, 0.18, 0.10],
+                [0.14, 0.04, 0.04],
+                [-0.03, 0.16, 0.06],
+                [0, 0, 0],
+                [0, 0, 0]
+            ]
+            $0.post.grading[2] = [0.10, 0.09, 0]
+        }
+        add("夏木晴朗 · 通透风光","fujifilm_pro_400h",76,"晴空清澈蔚蓝、草木翠绿鲜活、大光比阴影通透。适合夏日园林、建筑与海滨风光。") {
+            $0.paperId = "fujifilm_crystal_archive_typeii"
+            $0.exposureEV = 0.52
+            $0.temperatureK = 5550
+            $0.tint = -0.02
+            $0.paperContrast = 0.96
+            $0.printExposureEV = -0.10
+            $0.dirCoupler = 0.55
+            $0.filmGauge = .medium120
+            $0.grain = 0.25
+            $0.halation = 0.08
+            $0.post.contrast = 0.06
+            $0.post.highlights = -0.28
+            $0.post.shadows = 0.34
+            $0.post.whites = -0.06
+            $0.post.blacks = -0.24
+            $0.post.vibrance = 0.20
+            $0.post.saturation = 0.04
+            $0.post.curves[0] = [0.010, 0.27, 0.55, 0.785, 0.91]
+            $0.post.curves[1] = [0.015, 0.25, 0.50, 0.75, 1.0]
+            $0.post.mixer = [
+                [0, 0.05, 0.02],
+                [0, 0.05, 0.06],
+                [0.03, 0.08, 0.08],
+                [0.05, 0.26, 0.14],
+                [0.18, 0.08, 0.06],
+                [-0.05, 0.26, 0.06],
+                [0, 0, 0],
+                [0, 0, 0]
+            ]
+            $0.post.grading[2] = [0.12, 0.05, 0]
+        }
         add("窗边柔光","kodak_portra_400",45,"肤色微暖、阴影柔和。适合窗边人像和自拍，脸太亮可再降曝光。") {
             $0.temperatureK = 5800; $0.post.shadows = 0.22; $0.post.texture = -0.15; $0.grain = 0.22
         }

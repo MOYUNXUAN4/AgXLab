@@ -418,17 +418,20 @@ final class LightTableStore: ObservableObject {
     }
 
     private func loadPresets() {
-        let marker = baseURL.appendingPathComponent("starter-recipes-v15")
+        let marker = baseURL.appendingPathComponent("starter-recipes-v16")
         let catalog = DarkroomPreset.starterRecipes()
         if let data = try? Data(contentsOf: presetsURL) {
             guard let existing = try? JSONDecoder().decode([DarkroomPreset].self,from:data) else { return }
             presets = existing
             if FileManager.default.fileExists(atPath:marker.path) { return }
+            let catalogNames = Set(catalog.map(\.name))
+            var insertIndex = presets.firstIndex(where: { catalogNames.contains($0.name) }) ?? presets.endIndex
             for item in catalog {
                 if let i = presets.firstIndex(where:{ $0.name == item.name }) {
                     if presets[i].recipe == item.recipe { presets[i].note = item.note }
                 } else {
-                    presets.append(item)
+                    presets.insert(item, at: insertIndex)
+                    insertIndex += 1
                 }
             }
         } else {
