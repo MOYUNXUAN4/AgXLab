@@ -86,6 +86,39 @@ enum FilmGauge: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Output imaging pipeline mode for developed silver-halide film.
+enum FilmRenderMode: String, Codable, CaseIterable, Identifiable {
+    case darkroomPrint = "darkroom_print"
+    case negativeScan = "negative_scan"
+    case modernFilm = "modern_film"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .darkroomPrint: "暗房印相"
+        case .negativeScan: "现代扫描"
+        case .modernFilm: "现代晴光"
+        }
+    }
+
+    var guideText: String {
+        switch self {
+        case .darkroomPrint: "传统放大机与 RA-4 相纸印相，保留浓厚暗房反差与相纸纸基调性。"
+        case .negativeScan: "41 波段光学底片扫描（Frontier / Noritsu 风格），跳过高反差相纸，保留完整负片宽容度与自然草木天空。"
+        case .modernFilm: "41 波段光学底片扫描结合边缘保护暗房宽容度，专为手机压缩照片优化：晴天通透轻盈、日落晚霞不发灰。"
+        }
+    }
+
+    var metalCode: Float {
+        switch self {
+        case .darkroomPrint: 0
+        case .negativeScan: 1
+        case .modernFilm: 2
+        }
+    }
+}
+
 /// Non-destructive darkroom development recipe stored alongside each captured or imported frame.
 struct DevelopRecipe: Codable, Equatable {
     var filmId: String = "kodak_portra_400"
@@ -122,6 +155,8 @@ struct DevelopRecipe: Codable, Equatable {
     var latitude: Float = 0.0
     /// Chromaticity fidelity across paper print highlight toe & foliage (0.0 .. 1.0).
     var highlightChroma: Float = 0.0
+    /// Output imaging pipeline mode (Darkroom Print / Modern Negative Scan / Modern Film).
+    var renderMode: FilmRenderMode = .darkroomPrint
 
     var aspectRatio: FilmAspectRatio = .full35
     var showDateImprint: Bool = false
@@ -157,6 +192,7 @@ struct DevelopRecipe: Codable, Equatable {
         gamutCompression = try c.decodeIfPresent(Float.self, forKey: .gamutCompression) ?? 0.70
         latitude = min(1, max(0, try c.decodeIfPresent(Float.self, forKey: .latitude) ?? 0.0))
         highlightChroma = min(1, max(0, try c.decodeIfPresent(Float.self, forKey: .highlightChroma) ?? 0.0))
+        renderMode = try c.decodeIfPresent(FilmRenderMode.self, forKey: .renderMode) ?? .darkroomPrint
         aspectRatio = try c.decodeIfPresent(FilmAspectRatio.self, forKey: .aspectRatio) ?? .full35
         showDateImprint = try c.decodeIfPresent(Bool.self, forKey: .showDateImprint) ?? false
         showFilmBorder = try c.decodeIfPresent(Bool.self, forKey: .showFilmBorder) ?? false

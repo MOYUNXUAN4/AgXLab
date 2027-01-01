@@ -56,6 +56,21 @@ struct GradingPanel: View {
     private var controls: some View {
         switch section {
         case "光线":
+            HStack(spacing: 6) {
+                ForEach(FilmRenderMode.allCases) { mode in
+                    option(mode.displayName, active: recipe.renderMode == mode) {
+                        recipe.renderMode = mode
+                        if mode == .modernFilm && recipe.latitude < 0.01 {
+                            recipe.latitude = 0.85
+                        }
+                    }
+                }
+            }
+            Text(recipe.renderMode.guideText)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.58))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             slider("曝光", $recipe.exposureEV, range: -3...3, step: 0.01, format: "%+.2f EV")
             slider("暗房宽容度", $recipe.latitude, range: 0...1)
             slider("高光保色", $recipe.highlightChroma, range: 0...1)

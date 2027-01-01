@@ -80,8 +80,9 @@ final class AgXLabTests: XCTestCase {
         XCTAssertTrue(pack.films.allSatisfy { !$0.guideText.isEmpty })
         XCTAssertTrue(pack.papers.allSatisfy { !$0.guideText.isEmpty })
         let presets = DarkroomPreset.starterRecipes()
-        XCTAssertEqual(presets.count,17)
-        XCTAssertEqual(presets.first?.name, "自然晴光 · 宽容度 400")
+        XCTAssertEqual(presets.count,19)
+        XCTAssertEqual(presets.first?.name, "现代晴光 · 扫描 400")
+        XCTAssertEqual(presets.first?.recipe.renderMode, .modernFilm)
         XCTAssertTrue(presets.allSatisfy { !$0.guideText.isEmpty && $0.recipe.post.validLayout && $0.recipe.post.originalAspect })
     }
 
@@ -256,9 +257,9 @@ final class AgXLabTests: XCTestCase {
         try JSONEncoder().encode([previous]).write(to:root.appendingPathComponent("presets.json"))
         let upgraded = LightTableStore(rootURL:root)
         XCTAssertEqual(upgraded.presets.first,previous)
-        XCTAssertEqual(upgraded.presets.count,18)
+        XCTAssertEqual(upgraded.presets.count,20)
         upgraded.deletePreset(id:upgraded.presets[1].id)
-        XCTAssertEqual(LightTableStore(rootURL:root).presets.count,17)
+        XCTAssertEqual(LightTableStore(rootURL:root).presets.count,19)
     }
 
     @MainActor
@@ -268,7 +269,7 @@ final class AgXLabTests: XCTestCase {
 
         let store = LightTableStore(rootURL: tmpDir)
         let initialCount = store.presets.count
-        XCTAssertEqual(initialCount, 17)
+        XCTAssertEqual(initialCount, 19)
 
         var r = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_eterna_250d_negs"))
         r.filmGauge = .halfFrame
@@ -498,5 +499,32 @@ final class AgXLabTests: XCTestCase {
         XCTAssertGreaterThan(enhSky.chroma, baseSky.chroma + 0.015, "Highlight chroma preservation should prevent pastel sky bleaching")
         XCTAssertLessThan(enhSky.luma, baseSky.luma, "Optical latitude should protect bright twilight sky from highlight clipping")
         XCTAssertGreaterThan(enhTrees.luma, baseTrees.luma + 0.02, "Optical latitude should lift dark shadow foliage")
+
+        // Verify all 3 render modes (Darkroom Print / Negative Scan / Modern Film) + B&W Negative Scan
+        XCTAssertEqual(legacy.renderMode, .darkroomPrint)
+        var scanRecipe = baseline
+        scanRecipe.renderMode = .negativeScan
+        let scanImg = try XCTUnwrap(FilmEngine.shared.develop(image: cg, recipe: scanRecipe, applyCrop: false)?.cgImage)
+        let scanSky = regionStats(scanImg, yRange: 10..<60)
+        let scanTrees = regionStats(scanImg, yRange: 100..<150)
+        XCTAssertGreaterThan(scanSky.chroma, baseSky.chroma + 0.015, "Negative Scan should preserve pastel sky chroma better than RA-4 paper print")
+        XCTAssertGreaterThan(scanTrees.luma, baseTrees.luma, "Negative Scan should preserve more shadow detail than RA-4 paper print")
+
+        var modernRecipe = scanRecipe
+        modernRecipe.renderMode = .modernFilm
+        modernRecipe.latitude = 0.85
+        let modernImg = try XCTUnwrap(FilmEngine.shared.develop(image: cg, recipe: modernRecipe, applyCrop: false)?.cgImage)
+        let modernSky = regionStats(modernImg, yRange: 10..<60)
+        let modernTrees = regionStats(modernImg, yRange: 100..<150)
+        XCTAssertGreaterThan(modernSky.chroma, baseSky.chroma + 0.015, "Modern Film should keep vivid sky color separation")
+        XCTAssertGreaterThan(modernTrees.luma, baseTrees.luma + 0.02, "Modern Film should open shadow foliage detail")
+
+        var bwScan = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "ilford_hp5_plus_400"))
+        bwScan.renderMode = .negativeScan
+        bwScan.grain = 0
+        bwScan.halation = 0
+        let bwImg = try XCTUnwrap(FilmEngine.shared.develop(image: cg, recipe: bwScan, applyCrop: false)?.cgImage)
+        let bwStats = regionStats(bwImg, yRange: 10..<60)
+        XCTAssertLessThan(bwStats.chroma, 0.015, "B&W Negative Scan should remain strictly monochrome")
     }
 }

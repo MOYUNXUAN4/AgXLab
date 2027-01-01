@@ -58,6 +58,7 @@ final class WorkflowTests: XCTestCase {
         try XCTUnwrap(image.pngData()).write(to: url)
         let source = try XCTUnwrap(engine.loadSourceTexture(url: url, maxDimension: nil))
         var recipe = DevelopRecipe()
+        recipe.renderMode = .modernFilm
         recipe.halation = 1
         recipe.grain = 0.6
         recipe.latitude = 1.0

@@ -18,7 +18,7 @@ struct FilmUniforms {
     float wbGainB;
 
     // 2-4. 3x3 linear sRGB -> film channel spectral exposure matrix (48 bytes)
-    // Note: expMatRow0.w packs highlightChroma (0..1) while keeping exact 224-byte SIMD alignment.
+    // Note: expMatRow0.w packs highlightChroma (0..1); expMatRow1.w packs renderMode (0/1/2).
     float4 expMatRow0;
     float4 expMatRow1;
     float4 expMatRow2;
@@ -657,60 +657,98 @@ kernel void agxDevelopAndPrint(
         }
     }
 
-    float3 xyz = float3(0.0f);
+    float3 linRGB = float3(0.0f);
+    int renderMode = int(round(u.expMatRow1.w));
 
-    if (u.isSlide != 0) {
-        // 5A. Positive / Slide Film: direct 41-wavelength D50 lightbox transmittance -> XYZ
+    if (u.isSlide == 0 && renderMode > 0) {
+        // 5C. Modern Negative Scan / Modern Film (Frontier/Noritsu 41-wavelength optical scanner inversion)
+        // Bypasses high-gamma RA-4 paper double-S-curve to preserve full wide negative latitude,
+        // natural greens, and unbleached pastel skies (ideal for compressed HEIC/JPEG inputs).
+        // paperSens carries 41*3 optical scanner LED spectral weights; paperCurves[0..5] carries [dMid, invGamma].
+        float3 tScan = float3(0.0f);
         for (int w = 0; w < WL_COUNT; w++) {
             float dSpec = filmBaseD[w]
                 + dFilm.x * filmChannelD[w * 3 + 0]
                 + dFilm.y * filmChannelD[w * 3 + 1]
                 + dFilm.z * filmChannelD[w * 3 + 2];
             float t = exp2(-dSpec * LOG2_10);
-            xyz.x += viewXYZ[0 * WL_COUNT + w] * t;
-            xyz.y += viewXYZ[1 * WL_COUNT + w] * t;
-            xyz.z += viewXYZ[2 * WL_COUNT + w] * t;
+            tScan.x += paperSens[w * 3 + 0] * t;
+            tScan.y += paperSens[w * 3 + 1] * t;
+            tScan.z += paperSens[w * 3 + 2] * t;
         }
-    } else {
-        // 5B. Negative Film -> Virtual Tungsten Enlarger + Dichroic CMY -> Print Paper Exposure
-        float3 ePaper = float3(0.0f);
-        for (int w = 0; w < WL_COUNT; w++) {
-            float dSpec = filmBaseD[w]
-                + dFilm.x * filmChannelD[w * 3 + 0]
-                + dFilm.y * filmChannelD[w * 3 + 1]
-                + dFilm.z * filmChannelD[w * 3 + 2];
-            float light = enlargerFiltered[w] * exp2(-dSpec * LOG2_10);
-            ePaper.x += paperSens[w * 3 + 0] * light;
-            ePaper.y += paperSens[w * 3 + 1] * light;
-            ePaper.z += paperSens[w * 3 + 2] * light;
-        }
-
-        float3 logEPaper = (log10(max(ePaper, float3(1e-10f))) + u.printExpOffset) * u.paperContrast;
-        float3 dPaper = sampleCurve128(paperCurves, u.paperLogEMin, u.paperLogEMax, logEPaper);
+        float3 dScan = -log10(max(tScan, float3(1e-10f)));
+        float3 dMid = float3(paperCurves[0], paperCurves[1], paperCurves[2]);
+        float3 invGamma = float3(paperCurves[3], paperCurves[4], paperCurves[5]);
+        float3 logPos = ((dScan - dMid) * invGamma) * u.paperContrast;
         if (u.isBW != 0) {
-            dPaper = float3(dPaper.y);
+            logPos = float3(logPos.y);
+        }
+        float3 linPos = 0.18f * exp2(logPos * LOG2_10);
+        // Hue-preserving creamy filmic highlight shoulder + subtle optical viewing glare
+        float knee = (renderMode == 2) ? 0.65f : 0.72f;
+        float span = (renderMode == 2) ? 0.42f : 0.45f;
+        float peak = max(linPos.r, max(linPos.g, linPos.b));
+        if (peak > knee) {
+            float sh = knee + 0.24f * tanh((peak - knee) / span);
+            linPos *= (sh / max(peak, 1e-5f));
+        }
+        float glare = (renderMode == 2) ? 0.005f : 0.008f;
+        linRGB = max(linPos * (1.0f - glare) + float3(glare * 0.5f), float3(0.0f));
+    } else {
+        float3 xyz = float3(0.0f);
+
+        if (u.isSlide != 0) {
+            // 5A. Positive / Slide Film: direct 41-wavelength D50 lightbox transmittance -> XYZ
+            for (int w = 0; w < WL_COUNT; w++) {
+                float dSpec = filmBaseD[w]
+                    + dFilm.x * filmChannelD[w * 3 + 0]
+                    + dFilm.y * filmChannelD[w * 3 + 1]
+                    + dFilm.z * filmChannelD[w * 3 + 2];
+                float t = exp2(-dSpec * LOG2_10);
+                xyz.x += viewXYZ[0 * WL_COUNT + w] * t;
+                xyz.y += viewXYZ[1 * WL_COUNT + w] * t;
+                xyz.z += viewXYZ[2 * WL_COUNT + w] * t;
+            }
+        } else {
+            // 5B. Negative Film -> Virtual Tungsten Enlarger + Dichroic CMY -> Print Paper Exposure
+            float3 ePaper = float3(0.0f);
+            for (int w = 0; w < WL_COUNT; w++) {
+                float dSpec = filmBaseD[w]
+                    + dFilm.x * filmChannelD[w * 3 + 0]
+                    + dFilm.y * filmChannelD[w * 3 + 1]
+                    + dFilm.z * filmChannelD[w * 3 + 2];
+                float light = enlargerFiltered[w] * exp2(-dSpec * LOG2_10);
+                ePaper.x += paperSens[w * 3 + 0] * light;
+                ePaper.y += paperSens[w * 3 + 1] * light;
+                ePaper.z += paperSens[w * 3 + 2] * light;
+            }
+
+            float3 logEPaper = (log10(max(ePaper, float3(1e-10f))) + u.printExpOffset) * u.paperContrast;
+            float3 dPaper = sampleCurve128(paperCurves, u.paperLogEMin, u.paperLogEMax, logEPaper);
+            if (u.isBW != 0) {
+                dPaper = float3(dPaper.y);
+            }
+
+            for (int w = 0; w < WL_COUNT; w++) {
+                float dSpec = paperBaseD[w]
+                    + dPaper.x * paperChannelD[w * 3 + 0]
+                    + dPaper.y * paperChannelD[w * 3 + 1]
+                    + dPaper.z * paperChannelD[w * 3 + 2];
+                float refl = exp2(-dSpec * LOG2_10);
+                xyz.x += viewXYZ[0 * WL_COUNT + w] * refl;
+                xyz.y += viewXYZ[1 * WL_COUNT + w] * refl;
+                xyz.z += viewXYZ[2 * WL_COUNT + w] * refl;
+            }
         }
 
-        for (int w = 0; w < WL_COUNT; w++) {
-            float dSpec = paperBaseD[w]
-                + dPaper.x * paperChannelD[w * 3 + 0]
-                + dPaper.y * paperChannelD[w * 3 + 1]
-                + dPaper.z * paperChannelD[w * 3 + 2];
-            float refl = exp2(-dSpec * LOG2_10);
-            xyz.x += viewXYZ[0 * WL_COUNT + w] * refl;
-            xyz.y += viewXYZ[1 * WL_COUNT + w] * refl;
-            xyz.z += viewXYZ[2 * WL_COUNT + w] * refl;
-        }
+        // 6. Von Kries paper-white adaptation -> linear sRGB
+        float3 xyzAdapted = xyz * u.whiteAdapt.xyz;
+        linRGB = max(float3(
+            dot(u.xyzToSRGBRow0.xyz, xyzAdapted),
+            dot(u.xyzToSRGBRow1.xyz, xyzAdapted),
+            dot(u.xyzToSRGBRow2.xyz, xyzAdapted)
+        ), float3(0.0f));
     }
-
-    // 6. Von Kries paper-white adaptation -> linear sRGB -> Optional Highlight Chroma Preservation
-    //    -> Perceptual Gamut Compression -> sRGB OETF
-    float3 xyzAdapted = xyz * u.whiteAdapt.xyz;
-    float3 linRGB = max(float3(
-        dot(u.xyzToSRGBRow0.xyz, xyzAdapted),
-        dot(u.xyzToSRGBRow1.xyz, xyzAdapted),
-        dot(u.xyzToSRGBRow2.xyz, xyzAdapted)
-    ), float3(0.0f));
 
     // Preserves scene chromaticity across the RA-4 paper Dmin toe & foliage so blue/pink sunset skies
     // never bleach into neutral gray while extreme speculars still roll off cleanly to paper white.

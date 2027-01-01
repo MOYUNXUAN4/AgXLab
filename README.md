@@ -9,7 +9,7 @@
 |---|---|
 | 极简原生安装包 | 实测未签名 IPA 仅 **2.86 MB**（解压 **8.95 MB**，零第三方 SDK） |
 | 3D 实体造型胶卷库 | **73 款 3D 胶卷罐**（51 款 135 金属暗盒 + 22 款 120 细长纸卷，全套仅 **897 KB**） |
-| 物理光谱档案与配方 | **73 款胶卷 + 9 款相纸**（共 82 套，压缩仅 **121 KB**）+ **17 套内置配方** |
+| 物理光谱档案与配方 | **73 款胶卷 + 9 款相纸**（共 82 套，压缩仅 **121 KB**）+ **19 套内置配方** + **三套成像模式** |
 | 光谱计算与 RAW 管线 | **41 波段（380–780 nm）** · 128 点 H&D 曲线 · **16-bit 线性浮点**（`.rgba16Float`）ProRAW + 分块渲染 |
 | 实体按键与专业控制 | **Apple Camera Control** 滑动变焦 / 按下锁焦 / 全按拍照 · 手动快门/ISO/对焦 · iOS 27 物理光圈 |
 | 隐私与开源许可 | 100% 设备端离线计算，无广告订阅 · 代码 **GPL-3.0** / 光谱数据 **CC BY-SA 4.0** & **GPL-3.0** |
@@ -329,7 +329,7 @@ App Sandbox / Documents / AgXLab
 - **无损暗房与全屏胶片柜**：底栏工具前三项为 **胶卷、风格化、光线**，其后依次为 **配方、相纸、放大机、曲线、混色、分级、效果、细节（含夜景 AI 降噪）、蒙版、仿制、几何、光学、画幅**；支持固定胶卷中文说明、无框 3D 胶卷展台左右滑选、上滑进入全屏胶片柜查看当前照片实时试片。
 - **导出与灯箱**：支持长按对比原图、双指放大镜、RGB 直方图、多步撤销/重做、灯箱批量复制/粘贴/撤销配方、分页 35mm 齿孔接触印相单；支持保存到相册、全分辨率 JPEG（含日期与可选胶片黑边）以及 **16-bit 无损归档 TIFF**（不叠印日期与边框）。
 
-### 82 套物理光谱档案与 17 套内置配方
+### 82 套物理光谱档案、三套成像模式与 19 套内置配方
 - **73 款胶卷**（支持按名称、色调、拍摄场景与 ISO 搜索）：
   - **彩色负片**：Kodak Portra 160 / 400 / 800（含 +1/+2 迫冲与经典 400NC / 400VC）、Gold 200、Ultramax 400、Ektar 100、Kodacolor 100、Aerocolor 2460、Fuji Pro 400H、Reala Ace、Reala 100、Pro 160NS / 160C / 160S / 800Z、C200、X-TRA 400、Superia 200 / 1600、Agfa Portrait XPS 160、Konica Pro 160、Lomo 100 等。
   - **电影胶卷**：CineStill 800T / 400D、Kodak Vision3 50D / 200T / 250D / 500T、EXR 100T、Verita 200D、Fuji Eterna 250 / 250D / 400 / 500 / Vivid 160 / 250D / 500、Reala 500D、F64D。
@@ -337,7 +337,11 @@ App Sandbox / Documents / AgXLab
   - **黑白胶卷**：Ilford HP5+ 400、FP4+ 125、Delta 3200、Kodak Tri-X 400、T-Max 100、Fuji Neopan Acros II。
   - **实验 / 特效卷**：Harman Phoenix 200、Kodak Aerochrome 1443 红外彩卷、LomoChrome Metropolis、LomoChrome Turquoise。
 - **9 款物理相纸**：柯达 Portra Endura / Endura Premier / Supra Endura / Ultra Endura / Ektacolor Edge / 2383 & 2393 电影拷贝、富士 Crystal Archive II、伊尔福 Multigrade IV RC。
-- **17 套内置配方**：自然晴光 · 宽容度 400、澄空落日 · 晴蓝高动态、晴日空气 · 高动态 400、奶油晴空 · 明亮人像、夏木晴朗 · 通透风光、窗边柔光、午后金黄、雨后青绿、蓝调时刻、雪山晴空、老相册、银灰建筑、影院宽银幕、暖灯餐桌、霓虹夜拍 800T、日系空气感 400H、街头硬调 HP5+（全套默认无强制裁切，升级保留既有收藏）。
+- **三套独立成像模式**（适配全部 73 款胶卷，暗房「光线」与「相纸」一键切换）：
+  - **暗房印相（Darkroom Print）**：传统钨丝放大机 + 二向色 CMY 滤镜 + 9 款真实 RA-4 / 黑白相纸物理印相。
+  - **现代扫描（Negative Scan）**：模拟 Frontier / Noritsu 41 波段光学底片扫描转正，跳过高反差相纸双 S 曲线，专为手机 HEIC/JPEG 压缩照片保留完整负片宽容度、自然草木绿与不发灰的天空晚霞。
+  - **现代晴光（Modern Film）**：41 波段光学底片扫描结合边缘保护暗房局域宽容度（Dodge & Burn），兼顾晴天轻盈通透、日落蓝粉晚霞色分离与暗部树林/建筑细节。
+- **19 套内置配方**：现代晴光 · 扫描 400、现代扫描 · Portra 400、自然晴光 · 宽容度 400、澄空落日 · 晴蓝高动态、晴日空气 · 高动态 400、奶油晴空 · 明亮人像、夏木晴朗 · 通透风光、窗边柔光、午后金黄、雨后青绿、蓝调时刻、雪山晴空、老相册、银灰建筑、影院宽银幕、暖灯餐桌、霓虹夜拍 800T、日系空气感 400H、街头硬调 HP5+（全套默认无强制裁切，升级保留既有收藏）。
 
 ---
 
@@ -398,7 +402,7 @@ python3 scripts/train_night.py
 - `App/Camera/`：统一取景台、传感器方向修正、独立闪光灯、手动曝光/对焦/iOS 27 光圈、Apple Camera Control 与自适应帧率 Metal 取景器
 - `App/Darkroom/`：灯箱、暗房编辑器、无框 3D 胶卷展台与全屏胶片柜、风格强度、曲线/混色/分级、蒙版、仿制与机械拨轮
 - `App/Engine/`：41 波段 Metal 计算管线与分块渲染（`FilmPipeline.metal` / `FilmEngine.swift`）、端侧夜景模型（`NightModel.h` / `NightWeights.h`）、七段石英日期与分页接触印相单
-- `App/Models/`：配方模型、73+9 光谱数据加载、中文指南、17 套内置配方与灯箱存储管理
+- `App/Models/`：配方模型、三套成像模式、73+9 光谱数据加载、中文指南、19 套内置配方与灯箱存储管理
 - `App/Resources/`：光谱数据包 `FilmPack.json`、73 款 3D 胶卷罐 `Cartridges/*.png` 与 `Assets.xcassets`
 - `docs/samples/`：AgXLab Metal 直出对比样片、35mm 接触印相单、新版界面实景图与 3D 胶卷图鉴
 - `Tests/`：`AgXLabTests.swift` 与 `WorkflowTests.swift`（21 项单元测试）

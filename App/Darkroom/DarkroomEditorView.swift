@@ -531,16 +531,42 @@ struct DarkroomEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     let papers = FilmPack.shared.compatiblePapers(for: currentStock)
-                    toolGuide("相纸改变成片的冷暖和明暗反差。印相曝光越高，负片印出的照片越暗。")
+                    if !recipe.post.neutralBase && !currentStock.isSlide {
+                        HStack(spacing: 6) {
+                            ForEach(FilmRenderMode.allCases) { mode in
+                                let active = recipe.renderMode == mode
+                                Button {
+                                    recipe.renderMode = mode
+                                    if mode == .modernFilm && recipe.latitude < 0.01 {
+                                        recipe.latitude = 0.85
+                                    }
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                } label: {
+                                    Text(mode.displayName)
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(active ? .black : .white.opacity(0.85))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(RoundedRectangle(cornerRadius: 8).fill(active ? brass : Color(white: 0.13)))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                         .padding(.horizontal, 16)
+                        toolGuide(recipe.renderMode.guideText)
+                            .padding(.horizontal, 16)
+                    } else {
+                        toolGuide("相纸改变成片的冷暖和明暗反差。印相曝光越高，负片印出的照片越暗。")
+                            .padding(.horizontal, 16)
+                    }
                     if recipe.post.neutralBase {
                         enableFilmButton
                     } else if currentStock.isSlide {
-                        Text("反转片可直接在灯箱上观看。请选择负片胶卷来体验相纸印相。")
+                        Text("反转片可直接在灯箱上观看。请选择负片胶卷来体验相纸印相或现代光学扫描。")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.65))
                             .padding(.horizontal, 16)
-                    } else {
+                    } else if recipe.renderMode == .darkroomPrint {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(papers) { paper in
@@ -574,16 +600,18 @@ struct DarkroomEditorView: View {
 
                     if !recipe.post.neutralBase && !currentStock.isSlide {
                     VStack(spacing: 12) {
+                        if recipe.renderMode == .darkroomPrint {
+                            MechanicalDialView(
+                                title: "印相曝光时间",
+                                value: $recipe.printExposureEV,
+                                range: -1.5...1.5,
+                                step: 0.05,
+                                defaultValue: 0.0,
+                                formatValue: { String(format: "%+.2f EV", $0) }
+                            )
+                        }
                         MechanicalDialView(
-                            title: "印相曝光时间",
-                            value: $recipe.printExposureEV,
-                            range: -1.5...1.5,
-                            step: 0.05,
-                            defaultValue: 0.0,
-                            formatValue: { String(format: "%+.2f EV", $0) }
-                        )
-                        MechanicalDialView(
-                            title: "相纸反差号数",
+                            title: recipe.renderMode == .darkroomPrint ? "相纸反差号数" : "扫描反差 (Gamma)",
                             value: $recipe.paperContrast,
                             range: 0.70...1.40,
                             step: 0.02,

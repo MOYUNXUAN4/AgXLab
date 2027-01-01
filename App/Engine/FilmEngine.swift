@@ -121,11 +121,14 @@ final class FilmEngine {
     private let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     private let viewXYZBuf: MTLBuffer?
+    private let scanSensBuf: MTLBuffer?
+    private let scanSensTable: [Float]
 
     private struct FilmBuffers {
         let curves: MTLBuffer
         let channelD: MTLBuffer
         let baseD: MTLBuffer
+        let scanCal: MTLBuffer
     }
     private struct PaperBuffers {
         let sens: MTLBuffer
@@ -168,10 +171,32 @@ final class FilmEngine {
 
     private var liveScratch: ScratchTextures?
 
+    private static func makeOpticalScannerSensitivity() -> [Float] {
+        var r = [Double](repeating: 0, count: 41)
+        var g = [Double](repeating: 0, count: 41)
+        var b = [Double](repeating: 0, count: 41)
+        for w in 0..<41 {
+            let wl = 380.0 + Double(w) * 10.0
+            r[w] = exp(-0.5 * pow((wl - 635.0) / 22.0, 2))
+            g[w] = exp(-0.5 * pow((wl - 535.0) / 20.0, 2))
+            b[w] = exp(-0.5 * pow((wl - 450.0) / 18.0, 2))
+        }
+        let sr = r.reduce(0, +), sg = g.reduce(0, +), sb = b.reduce(0, +)
+        var table = [Float](repeating: 0, count: 41 * 3)
+        for w in 0..<41 {
+            table[w * 3 + 0] = Float(r[w] / sr)
+            table[w * 3 + 1] = Float(g[w] / sg)
+            table[w * 3 + 2] = Float(b[w] / sb)
+        }
+        return table
+    }
+
     private init() {
         let dev = MTLCreateSystemDefaultDevice()
         self.device = dev
         self.queue = dev?.makeCommandQueue()
+        let scannerTable = Self.makeOpticalScannerSensitivity()
+        self.scanSensTable = scannerTable
         if let dev {
             self.ciContext = CIContext(
                 mtlDevice: dev,
@@ -193,6 +218,7 @@ final class FilmEngine {
             self.developPSO = lib?.makeFunction(name: "agxDevelopAndPrint").flatMap { try? dev.makeComputePipelineState(function: $0) }
             let viewData = FilmPack.shared.viewXYZMatrix
             self.viewXYZBuf = dev.makeBuffer(bytes: viewData, length: viewData.count * MemoryLayout<Float>.stride, options: .storageModeShared)
+            self.scanSensBuf = dev.makeBuffer(bytes: scannerTable, length: scannerTable.count * MemoryLayout<Float>.stride, options: .storageModeShared)
         } else {
             self.ciContext = CIContext()
             self.exposePSO = nil
@@ -204,6 +230,7 @@ final class FilmEngine {
             self.halBlurVPSO = nil
             self.developPSO = nil
             self.viewXYZBuf = nil
+            self.scanSensBuf = nil
         }
     }
 
@@ -534,7 +561,9 @@ final class FilmEngine {
         let styleMix = min(1, max(0, recipe.styleStrength / 100))
         let needsExposure = styleMix > 0
         let needsHalation = needsExposure && recipe.halation > 0.001 && !recipe.post.neutralBase
-        let latitude = min(1, max(0, recipe.latitude))
+        let useScanMode = !film.isSlide && recipe.renderMode != .darkroomPrint && scanSensBuf != nil
+        let rawLatitude = min(1, max(0, recipe.latitude))
+        let latitude = recipe.renderMode == .modernFilm ? max(rawLatitude, 0.85) : rawLatitude
         let highlightChroma = min(1, max(0, recipe.highlightChroma))
         let needsLatitude = needsExposure && latitude > 0.001 && !recipe.post.neutralBase
             && latExtractPSO != nil && latBlurHPSO != nil && latBlurVPSO != nil
@@ -548,7 +577,7 @@ final class FilmEngine {
             wbGainG: wb.y,
             wbGainB: wb.z,
             expMatRow0: SIMD4(m[0], m[1], m[2], highlightChroma),
-            expMatRow1: SIMD4(m[3], m[4], m[5], 0),
+            expMatRow1: SIMD4(m[3], m[4], m[5], useScanMode ? recipe.renderMode.metalCode : 0),
             expMatRow2: SIMD4(m[6], m[7], m[8], 0),
             filmLogEMin: film.logEMin,
             filmLogEMax: film.logEMax,
@@ -707,8 +736,8 @@ final class FilmEngine {
             enc.setBuffer(fBufs.channelD, offset: 0, index: 2)
             enc.setBuffer(fBufs.baseD, offset: 0, index: 3)
             enc.setBuffer(enlargerBuf, offset: 0, index: 4)
-            enc.setBuffer(pBufs.sens, offset: 0, index: 5)
-            enc.setBuffer(pBufs.curves, offset: 0, index: 6)
+            enc.setBuffer(useScanMode ? (scanSensBuf ?? pBufs.sens) : pBufs.sens, offset: 0, index: 5)
+            enc.setBuffer(useScanMode ? fBufs.scanCal : pBufs.curves, offset: 0, index: 6)
             enc.setBuffer(pBufs.channelD, offset: 0, index: 7)
             enc.setBuffer(pBufs.baseD, offset: 0, index: 8)
             enc.setBuffer(viewXYZBuf, offset: 0, index: 9)
@@ -728,16 +757,54 @@ final class FilmEngine {
         enc.dispatchThreads(gridSize, threadsPerThreadgroup: tgSize)
     }
 
+    private func scannerCalibration(for film: FilmStock) -> [Float] {
+        guard !film.isSlide else { return [0, 0, 0, 1, 1, 1] }
+        let span = max(film.logEMax - film.logEMin, 0.001)
+        func sampleCurve(_ logE: Float) -> SIMD3<Double> {
+            let t = min(1, max(0, (logE - film.logEMin) / span)) * 127.0
+            let i0 = min(126, max(0, Int(floor(t))))
+            let frac = Double(t - Float(i0))
+            let r = Double(film.densityCurves[i0 * 3 + 0]) * (1 - frac) + Double(film.densityCurves[(i0 + 1) * 3 + 0]) * frac
+            let g = Double(film.densityCurves[i0 * 3 + 1]) * (1 - frac) + Double(film.densityCurves[(i0 + 1) * 3 + 1]) * frac
+            let b = Double(film.densityCurves[i0 * 3 + 2]) * (1 - frac) + Double(film.densityCurves[(i0 + 1) * 3 + 2]) * frac
+            return film.isBW ? SIMD3(g, g, g) : SIMD3(r, g, b)
+        }
+        func scanDensity(at logE: Float) -> SIMD3<Double> {
+            let d = sampleCurve(logE)
+            var tScan = SIMD3<Double>(repeating: 0)
+            for w in 0..<41 {
+                let dSpec = Double(film.baseDensity[w])
+                    + d.x * Double(film.channelDensity[w * 3 + 0])
+                    + d.y * Double(film.channelDensity[w * 3 + 1])
+                    + d.z * Double(film.channelDensity[w * 3 + 2])
+                let t = pow(10.0, -dSpec)
+                tScan.x += Double(scanSensTable[w * 3 + 0]) * t
+                tScan.y += Double(scanSensTable[w * 3 + 1]) * t
+                tScan.z += Double(scanSensTable[w * 3 + 2]) * t
+            }
+            return SIMD3(-log10(max(tScan.x, 1e-10)), -log10(max(tScan.y, 1e-10)), -log10(max(tScan.z, 1e-10)))
+        }
+        let dMid = scanDensity(at: 0.0)
+        let dLo = scanDensity(at: -0.6)
+        let dHi = scanDensity(at: 0.6)
+        let gR = max((dHi.x - dLo.x) / 1.2, 0.25)
+        let gG = max((dHi.y - dLo.y) / 1.2, 0.25)
+        let gB = max((dHi.z - dLo.z) / 1.2, 0.25)
+        return [Float(dMid.x), Float(dMid.y), Float(dMid.z), Float(1.0 / gR), Float(1.0 / gG), Float(1.0 / gB)]
+    }
+
     private func buffers(for film: FilmStock, device: MTLDevice) -> FilmBuffers? {
         lock.lock()
         defer { lock.unlock() }
         if let cached = filmBufCache[film.id] { return cached }
+        let cal = scannerCalibration(for: film)
         guard let c = device.makeBuffer(bytes: film.densityCurves, length: film.densityCurves.count * 4, options: .storageModeShared),
               let d = device.makeBuffer(bytes: film.channelDensity, length: film.channelDensity.count * 4, options: .storageModeShared),
-              let b = device.makeBuffer(bytes: film.baseDensity, length: film.baseDensity.count * 4, options: .storageModeShared) else {
+              let b = device.makeBuffer(bytes: film.baseDensity, length: film.baseDensity.count * 4, options: .storageModeShared),
+              let s = device.makeBuffer(bytes: cal, length: cal.count * 4, options: .storageModeShared) else {
             return nil
         }
-        let bufs = FilmBuffers(curves: c, channelD: d, baseD: b)
+        let bufs = FilmBuffers(curves: c, channelD: d, baseD: b, scanCal: s)
         filmBufCache[film.id] = bufs
         return bufs
     }

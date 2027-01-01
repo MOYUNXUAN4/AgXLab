@@ -19,6 +19,25 @@ extension DarkroomPreset {
             edit(&r)
             result.append(DarkroomPreset(id:UUID(),name:name,createdAt:Date(),recipe:r,note:guide))
         }
+        add("现代晴光 · 扫描 400","kodak_portra_400",100,"41 波段光学负片扫描 + 边缘保护暗房宽容度（零后期偏色补丁）：晴天蓝天草地通透轻盈、日落蓝粉晚霞完整保留、暗部树林与建筑细节自然。") {
+            $0.renderMode = .modernFilm
+            $0.exposureEV = 0.22
+            $0.temperatureK = 5700
+            $0.paperContrast = 1.04
+            $0.dirCoupler = 0.45
+            $0.latitude = 0.85
+            $0.grain = 0.24
+            $0.halation = 0.10
+        }
+        add("现代扫描 · Portra 400","kodak_portra_400",100,"纯正 Frontier / Noritsu 风格 41 波段光学底片扫描，跳过高反差 RA-4 相纸，适合手机直出压缩照片，完整保留柔润宽容度与自然草木天空。") {
+            $0.renderMode = .negativeScan
+            $0.exposureEV = 0.0
+            $0.temperatureK = 5550
+            $0.paperContrast = 0.96
+            $0.dirCoupler = 0.45
+            $0.grain = 0.28
+            $0.halation = 0.10
+        }
         add("自然晴光 · 宽容度 400","fujifilm_eterna_250d_negs",85,"暗房局域宽容度与高光保色引擎：日落蓝粉晚霞不发灰、晴天蓝天草地自然通透、树林与建筑阴影细节丰富，无冷暖电影偏色。") {
             $0.paperId = "kodak_ektacolor_edge"
             $0.exposureEV = 0.14
