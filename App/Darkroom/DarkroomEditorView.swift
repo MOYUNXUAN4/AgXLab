@@ -471,12 +471,15 @@ struct DarkroomEditorView: View {
 
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        toolGuide("配方保存胶卷、相纸和当前编辑参数。点按收藏即可将整套设置应用到这张照片。")
+                        toolGuide("配方保存胶卷、相纸和调色参数。点按收藏即可应用到这张照片，不会改动当前画幅裁切。")
                         ForEach(store.presets) { preset in
                             let stock = FilmPack.shared.film(id: preset.recipe.filmId)
                             HStack(spacing: 8) {
                                 Button {
-                                    recipe = preset.recipe
+                                    var selected = preset.recipe
+                                    selected.aspectRatio = recipe.aspectRatio
+                                    selected.post.originalAspect = recipe.post.originalAspect
+                                    recipe = selected
                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                 } label: {
                                     HStack(spacing: 8) {

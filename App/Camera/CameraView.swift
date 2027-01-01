@@ -704,6 +704,7 @@ private struct QuickDarkroomSheet: View {
                                 ForEach(store.presets) { preset in
                                     Button {
                                         var selected = preset.recipe
+                                        selected.aspectRatio = recipe.aspectRatio
                                         selected.post.originalAspect = false
                                         selected.post.spots = []
                                         recipe = selected

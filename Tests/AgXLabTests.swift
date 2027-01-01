@@ -80,9 +80,9 @@ final class AgXLabTests: XCTestCase {
         XCTAssertTrue(pack.films.allSatisfy { !$0.guideText.isEmpty })
         XCTAssertTrue(pack.papers.allSatisfy { !$0.guideText.isEmpty })
         let presets = DarkroomPreset.starterRecipes()
-        XCTAssertEqual(presets.count,15)
-        XCTAssertEqual(presets.first?.name, "晴日空气 · 高动态 400")
-        XCTAssertTrue(presets.allSatisfy { !$0.guideText.isEmpty && $0.recipe.post.validLayout })
+        XCTAssertEqual(presets.count,16)
+        XCTAssertEqual(presets.first?.name, "澄空落日 · 晴蓝高动态")
+        XCTAssertTrue(presets.allSatisfy { !$0.guideText.isEmpty && $0.recipe.post.validLayout && $0.recipe.post.originalAspect })
     }
 
     func testFilmPackLoadsAll82UpstreamProfiles() {
@@ -256,9 +256,9 @@ final class AgXLabTests: XCTestCase {
         try JSONEncoder().encode([previous]).write(to:root.appendingPathComponent("presets.json"))
         let upgraded = LightTableStore(rootURL:root)
         XCTAssertEqual(upgraded.presets.first,previous)
-        XCTAssertEqual(upgraded.presets.count,16)
+        XCTAssertEqual(upgraded.presets.count,17)
         upgraded.deletePreset(id:upgraded.presets[1].id)
-        XCTAssertEqual(LightTableStore(rootURL:root).presets.count,15)
+        XCTAssertEqual(LightTableStore(rootURL:root).presets.count,16)
     }
 
     @MainActor
@@ -268,7 +268,7 @@ final class AgXLabTests: XCTestCase {
 
         let store = LightTableStore(rootURL: tmpDir)
         let initialCount = store.presets.count
-        XCTAssertEqual(initialCount, 15)
+        XCTAssertEqual(initialCount, 16)
 
         var r = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_eterna_250d_negs"))
         r.filmGauge = .halfFrame

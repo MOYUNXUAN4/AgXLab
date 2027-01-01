@@ -15,8 +15,40 @@ extension DarkroomPreset {
             guard stock.id == film else { return }
             var r = DevelopRecipe.defaults(for:stock)
             r.styleStrength = amount
+            r.post.originalAspect = true
             edit(&r)
             result.append(DarkroomPreset(id:UUID(),name:name,createdAt:Date(),recipe:r,note:guide))
+        }
+        add("澄空落日 · 晴蓝高动态","kodak_portra_400",82,"晴空湛蓝不发白、落日橙霞饱满通透、暗部明亮高动态。晴天蓝天与日落黄昏一卷通用。") {
+            $0.paperId = "fujifilm_crystal_archive_typeii"
+            $0.exposureEV = 0.34
+            $0.temperatureK = 5600
+            $0.paperContrast = 0.95
+            $0.printExposureEV = -0.10
+            $0.dirCoupler = 0.65
+            $0.grain = 0.26
+            $0.halation = 0.12
+            $0.post.contrast = 0.04
+            $0.post.highlights = -0.44
+            $0.post.shadows = 0.56
+            $0.post.whites = -0.08
+            $0.post.blacks = -0.24
+            $0.post.vibrance = 0.24
+            $0.post.saturation = 0.06
+            $0.post.curves[0] = [0.012, 0.305, 0.59, 0.79, 0.905]
+            $0.post.curves[1] = [0.018, 0.25, 0.50, 0.75, 1.0]
+            $0.post.curves[3] = [0.0, 0.25, 0.50, 0.76, 1.0]
+            $0.post.mixer = [
+                [0, 0.14, -0.02],
+                [-0.02, 0.22, -0.02],
+                [0.05, 0.08, 0.05],
+                [0.07, 0.34, 0.14],
+                [0.26, 0.38, -0.20],
+                [-0.03, 0.66, -0.30],
+                [0, 0, 0],
+                [0, 0, 0]
+            ]
+            $0.post.grading[2] = [0.09, 0.06, 0]
         }
         add("晴日空气 · 高动态 400","kodak_portra_400",76,"明亮通透、高动态宽容度、奶油高光与鲜活绿蓝。适合晴天街拍、日常与旅行直出。") {
             $0.paperId = "fujifilm_crystal_archive_typeii"
@@ -133,8 +165,8 @@ extension DarkroomPreset {
         add("银灰建筑","fujifilm_neopan_acros_100_ii",100,"细颗粒黑白，突出线条和材质。适合建筑、光影和静物。") {
             $0.post.texture = 0.24; $0.post.contrast = 0.2; $0.grain = 0.16
         }
-        add("影院宽银幕","fujifilm_eterna_250d_negs",78,"低反差、暗部偏青，自动裁成宽银幕。适合有纵深的街景。") {
-            $0.aspectRatio = .xpan; $0.post.contrast = -0.14; $0.post.grading[0] = [0.49,0.16,0.03]; $0.post.saturation = -0.08
+        add("影院宽银幕","fujifilm_eterna_250d_negs",78,"低反差、暗部偏青，电影感调色。适合有纵深的街景，可在画幅中手动切 65:24。") {
+            $0.post.contrast = -0.14; $0.post.grading[0] = [0.49,0.16,0.03]; $0.post.saturation = -0.08
         }
         add("暖灯餐桌","cinestill_400d_fotufilm",48,"减轻暖灯下的黄偏，保留食物的红橙色。适合室内晚餐。") {
             $0.temperatureK = 4650; $0.post.mixer[1] = [0,0.16,0.08]; $0.halation = 0.18
