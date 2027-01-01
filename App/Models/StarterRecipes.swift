@@ -19,6 +19,35 @@ extension DarkroomPreset {
             edit(&r)
             result.append(DarkroomPreset(id:UUID(),name:name,createdAt:Date(),recipe:r,note:guide))
         }
+        add("自然晴光 · 宽容度 400","fujifilm_eterna_250d_negs",85,"暗房局域宽容度与高光保色引擎：日落蓝粉晚霞不发灰、晴天蓝天草地自然通透、树林与建筑阴影细节丰富，无冷暖电影偏色。") {
+            $0.paperId = "kodak_ektacolor_edge"
+            $0.exposureEV = 0.14
+            $0.temperatureK = 5550
+            $0.paperContrast = 1.00
+            $0.printExposureEV = 0.0
+            $0.dirCoupler = 0.45
+            $0.latitude = 1.0
+            $0.highlightChroma = 0.82
+            $0.grain = 0.24
+            $0.halation = 0.10
+            $0.post.contrast = 0.06
+            $0.post.shadows = 0.04
+            $0.post.whites = -0.04
+            $0.post.blacks = 0.02
+            $0.post.vibrance = 0.10
+            $0.post.saturation = 0.02
+            $0.post.curves[0] = [0.032, 0.255, 0.515, 0.755, 0.895]
+            $0.post.mixer = [
+                [0, 0.04, 0],
+                [0, 0.04, 0],
+                [0.05, 0.06, 0.04],
+                [0.04, 0.16, 0.05],
+                [0.06, 0.04, 0],
+                [0, 0.06, 0],
+                [0, 0, 0],
+                [0, 0, 0]
+            ]
+        }
         add("澄空落日 · 晴蓝高动态","kodak_portra_400",82,"晴空湛蓝不发白、落日橙霞饱满通透、暗部明亮高动态。晴天蓝天与日落黄昏一卷通用。") {
             $0.paperId = "fujifilm_crystal_archive_typeii"
             $0.exposureEV = 0.34

@@ -60,6 +60,8 @@ final class WorkflowTests: XCTestCase {
         var recipe = DevelopRecipe()
         recipe.halation = 1
         recipe.grain = 0.6
+        recipe.latitude = 1.0
+        recipe.highlightChroma = 0.82
         recipe.post.straighten = 7
         recipe.post.spots = [CloneSpot()]
         recipe.post.nightDenoise = 0.4

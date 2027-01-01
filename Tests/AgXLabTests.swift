@@ -80,8 +80,8 @@ final class AgXLabTests: XCTestCase {
         XCTAssertTrue(pack.films.allSatisfy { !$0.guideText.isEmpty })
         XCTAssertTrue(pack.papers.allSatisfy { !$0.guideText.isEmpty })
         let presets = DarkroomPreset.starterRecipes()
-        XCTAssertEqual(presets.count,16)
-        XCTAssertEqual(presets.first?.name, "澄空落日 · 晴蓝高动态")
+        XCTAssertEqual(presets.count,17)
+        XCTAssertEqual(presets.first?.name, "自然晴光 · 宽容度 400")
         XCTAssertTrue(presets.allSatisfy { !$0.guideText.isEmpty && $0.recipe.post.validLayout && $0.recipe.post.originalAspect })
     }
 
@@ -256,9 +256,9 @@ final class AgXLabTests: XCTestCase {
         try JSONEncoder().encode([previous]).write(to:root.appendingPathComponent("presets.json"))
         let upgraded = LightTableStore(rootURL:root)
         XCTAssertEqual(upgraded.presets.first,previous)
-        XCTAssertEqual(upgraded.presets.count,17)
+        XCTAssertEqual(upgraded.presets.count,18)
         upgraded.deletePreset(id:upgraded.presets[1].id)
-        XCTAssertEqual(LightTableStore(rootURL:root).presets.count,16)
+        XCTAssertEqual(LightTableStore(rootURL:root).presets.count,17)
     }
 
     @MainActor
@@ -268,7 +268,7 @@ final class AgXLabTests: XCTestCase {
 
         let store = LightTableStore(rootURL: tmpDir)
         let initialCount = store.presets.count
-        XCTAssertEqual(initialCount, 16)
+        XCTAssertEqual(initialCount, 17)
 
         var r = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "fujifilm_eterna_250d_negs"))
         r.filmGauge = .halfFrame
@@ -429,5 +429,74 @@ final class AgXLabTests: XCTestCase {
         let hundred = meanSRGB(full)
         XCTAssertGreaterThan(simd_length(hundred - zero), 0.04, "Test curves should create a substantial style difference")
         XCTAssertLessThan(simd_length(half - (zero + hundred) * 0.5), 0.035, "50% style should blend approximately halfway in sRGB")
+    }
+
+    func testLatitudeAndHighlightChromaPipeline() throws {
+        // Backward-compatible decoding defaults to 0.0 for legacy v1.5/v1.6 recipes
+        let legacy = try JSONDecoder().decode(DevelopRecipe.self, from: Data("{\"filmId\":\"kodak_portra_400\"}".utf8))
+        XCTAssertEqual(legacy.latitude, 0, accuracy: 0.001)
+        XCTAssertEqual(legacy.highlightChroma, 0, accuracy: 0.001)
+
+        var encodedRecipe = DevelopRecipe()
+        encodedRecipe.latitude = 0.85
+        encodedRecipe.highlightChroma = 0.78
+        let roundTrip = try JSONDecoder().decode(DevelopRecipe.self, from: JSONEncoder().encode(encodedRecipe))
+        XCTAssertEqual(roundTrip.latitude, 0.85, accuracy: 0.001)
+        XCTAssertEqual(roundTrip.highlightChroma, 0.78, accuracy: 0.001)
+
+        guard FilmEngine.shared.device != nil else { return }
+
+        // Split twilight test image: top half pastel pink sunset cloud, bottom half dark foliage
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let sample = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 160), format: format).image { ctx in
+            UIColor(red: 0.90, green: 0.75, blue: 0.76, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 80))
+            UIColor(red: 0.14, green: 0.16, blue: 0.08, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 80, width: 160, height: 80))
+        }
+        let cg = try XCTUnwrap(sample.cgImage)
+
+        func regionStats(_ image: CGImage, yRange: Range<Int>) -> (meanRGB: SIMD3<Double>, chroma: Double, luma: Double) {
+            let data = UnsafeMutablePointer<UInt8>.allocate(capacity: image.width * image.height * 4)
+            defer { data.deallocate() }
+            let ctx = CGContext(data: data, width: image.width, height: image.height, bitsPerComponent: 8,
+                                bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            var sum = SIMD3<Double>.zero
+            var count = 0
+            for y in yRange {
+                for x in 20..<(image.width - 20) {
+                    let o = (y * image.width + x) * 4
+                    sum += SIMD3(Double(data[o]), Double(data[o + 1]), Double(data[o + 2])) / 255.0
+                    count += 1
+                }
+            }
+            let mean = sum / Double(max(1, count))
+            let chroma = max(mean.x, max(mean.y, mean.z)) - min(mean.x, min(mean.y, mean.z))
+            let luma = 0.2126 * mean.x + 0.7152 * mean.y + 0.0722 * mean.z
+            return (mean, chroma, luma)
+        }
+
+        var baseline = DevelopRecipe.defaults(for: FilmPack.shared.film(id: "kodak_portra_400"))
+        baseline.grain = 0
+        baseline.halation = 0
+        baseline.exposureEV = 0.25
+        let baseImg = try XCTUnwrap(FilmEngine.shared.develop(image: cg, recipe: baseline, applyCrop: false)?.cgImage)
+
+        var enhanced = baseline
+        enhanced.latitude = 1.0
+        enhanced.highlightChroma = 0.82
+        let enhImg = try XCTUnwrap(FilmEngine.shared.develop(image: cg, recipe: enhanced, applyCrop: false)?.cgImage)
+
+        let baseSky = regionStats(baseImg, yRange: 10..<60)
+        let enhSky = regionStats(enhImg, yRange: 10..<60)
+        let baseTrees = regionStats(baseImg, yRange: 100..<150)
+        let enhTrees = regionStats(enhImg, yRange: 100..<150)
+
+        XCTAssertGreaterThan(enhSky.chroma, baseSky.chroma + 0.015, "Highlight chroma preservation should prevent pastel sky bleaching")
+        XCTAssertLessThan(enhSky.luma, baseSky.luma, "Optical latitude should protect bright twilight sky from highlight clipping")
+        XCTAssertGreaterThan(enhTrees.luma, baseTrees.luma + 0.02, "Optical latitude should lift dark shadow foliage")
     }
 }

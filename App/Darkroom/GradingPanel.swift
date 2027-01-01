@@ -57,6 +57,8 @@ struct GradingPanel: View {
         switch section {
         case "光线":
             slider("曝光", $recipe.exposureEV, range: -3...3, step: 0.01, format: "%+.2f EV")
+            slider("暗房宽容度", $recipe.latitude, range: 0...1)
+            slider("高光保色", $recipe.highlightChroma, range: 0...1)
             slider("对比度", $recipe.post.contrast)
             slider("高光", $recipe.post.highlights)
             slider("阴影", $recipe.post.shadows)

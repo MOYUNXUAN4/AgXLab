@@ -18,6 +18,7 @@ struct FilmUniforms {
     float wbGainB;
 
     // 2-4. 3x3 linear sRGB -> film channel spectral exposure matrix (48 bytes)
+    // Note: expMatRow0.w packs highlightChroma (0..1) while keeping exact 224-byte SIMD alignment.
     float4 expMatRow0;
     float4 expMatRow1;
     float4 expMatRow2;
@@ -57,11 +58,11 @@ struct FilmUniforms {
     // 13. Normalized [0..1] crop rectangle (16 bytes)
     float4 cropRect;
 
-    // 14. Physical film gauge & perceptual gamut compression (16 bytes) -> Total 14 * 16 = 224 bytes
+    // 14. Physical film gauge, perceptual gamut compression & darkroom latitude (16 bytes) -> Total 14 * 16 = 224 bytes
     float halationRadiusScale;
     float gamutCompress;
     float styleMix;
-    float reserved1;
+    float latitudeStrength;
 };
 
 struct FilmTile {
@@ -268,12 +269,75 @@ static inline float3 blendStyle(float3 graded, texture2d<float, access::sample> 
 }
 
 // =================================================================================================
+// PASS 0: Optical Darkroom Latitude (low-res log2-luminance base for edge-guarded Dodge & Burn)
+// =================================================================================================
+constant float LAT_W[9] = {
+    0.13298f, 0.12579f, 0.10648f, 0.08066f, 0.05467f, 0.03316f, 0.01799f, 0.00874f, 0.00380f
+};
+constant float LAT_W_INV = 1.0f / 0.99556f;
+
+kernel void agxLatitudeExtract(
+    texture2d<float, access::sample> inTex [[texture(0)]],
+    texture2d<float, access::write> outLat [[texture(1)]],
+    constant FilmUniforms& u [[buffer(0)]],
+    constant float* p [[buffer(1)]],
+    constant uint2& fullSize [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint2 latSize = uint2(outLat.get_width(), outLat.get_height());
+    if (any(gid >= latSize)) return;
+
+    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 uv = (float2(gid) + 0.5f) / float2(latSize);
+    uint2 fullGid = min(uint2(floor(uv * float2(fullSize))), fullSize - uint2(1));
+    float2 srcUV;
+    float3 lin = sourcePixel(inTex, s, fullGid, float2(fullSize), u, p, srcUV, p[317]);
+    lin *= float3(u.wbGainR, u.wbGainG, u.wbGainB) * u.exposureGain;
+    float yLin = max(luminance(lin), 1e-4f);
+    outLat.write(float4(log2(yLin), 0.0f, 0.0f, 1.0f), gid);
+}
+
+static inline float blurLat1D(texture2d<float, access::sample> src, uint2 gid, float2 dirStep) {
+    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
+    uint2 sz = uint2(src.get_width(), src.get_height());
+    float2 pos = float2(gid) + 0.5f;
+    float sum = src.sample(s, pos).r * LAT_W[0];
+    for (int i = 1; i <= 8; i++) {
+        float2 off = float(i) * dirStep;
+        sum += (src.sample(s, clampScratchPixel(pos + off, sz)).r +
+                src.sample(s, clampScratchPixel(pos - off, sz)).r) * LAT_W[i];
+    }
+    return sum * LAT_W_INV;
+}
+
+kernel void agxLatitudeBlurH(
+    texture2d<float, access::sample> srcTex [[texture(0)]],
+    texture2d<float, access::write> dstTex [[texture(1)]],
+    constant float& step [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= dstTex.get_width() || gid.y >= dstTex.get_height()) return;
+    dstTex.write(float4(blurLat1D(srcTex, gid, float2(step, 0.0f)), 0.0f, 0.0f, 1.0f), gid);
+}
+
+kernel void agxLatitudeBlurV(
+    texture2d<float, access::sample> srcTex [[texture(0)]],
+    texture2d<float, access::write> dstTex [[texture(1)]],
+    constant float& step [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= dstTex.get_width() || gid.y >= dstTex.get_height()) return;
+    dstTex.write(float4(blurLat1D(srcTex, gid, float2(0.0f, step)), 0.0f, 0.0f, 1.0f), gid);
+}
+
+// =================================================================================================
 // PASS 1: Linearize scene (or ingest native 16-bit linear float ProRAW!), apply WB + Exposure EV,
-//         and project onto Film Spectral Sensitivity.
+//         optional Optical Darkroom Latitude (Dodge & Burn), and project onto Film Spectral Sensitivity.
 // =================================================================================================
 kernel void agxExpose(
     texture2d<float, access::sample> inTex [[texture(0)]],
     texture2d<float, access::write> outExposure [[texture(1)]],
+    texture2d<float, access::sample> latitudeTex [[texture(2)]],
     constant FilmUniforms& u [[buffer(0)]],
     constant float* p [[buffer(1)]],
     constant FilmTile& tile [[buffer(2)]],
@@ -295,6 +359,23 @@ kernel void agxExpose(
     if (p[147] != 0.0f) {
         outExposure.write(float4(lin,1.0f),gid);
         return;
+    }
+
+    // Edge-guarded log-domain Dodge & Burn: lifts shadows/underexposed midtones while gently
+    // burning bright skies into the film's richest chromatic straight-line region with zero halos.
+    if (u.latitudeStrength > 0.001f) {
+        float yLin = max(luminance(lin), 1e-4f);
+        float logY = log2(yLin);
+        float2 fullUV = (float2(gid + tile.exposure.xy) + 0.5f) / outputSize;
+        float logBase = latitudeTex.sample(s, fullUV).r;
+        float logEff = 0.72f * logBase + 0.28f * logY;
+        float diff = logEff - (-1.52f);
+        float blackGuard = smoothstep(-6.8f, -3.4f, logY);
+        float skyGuard = 1.0f - smoothstep(-1.45f, -0.55f, logY);
+        float shadowGuard = smoothstep(-2.60f, -1.20f, logY);
+        float dodge = (diff < 0.0f) ? min((-0.56f * diff) * blackGuard * skyGuard, 0.95f) : 0.0f;
+        float burn = (diff > 0.0f) ? max((-1.18f * diff) * shadowGuard, -0.90f) : 0.0f;
+        lin *= exp2(u.latitudeStrength * (dodge + burn));
     }
     // Project linear scene radiance (supports >1.0 HDR ProRAW stops!) onto film spectral sensitivity
     float3 filmE = float3(
@@ -622,13 +703,32 @@ kernel void agxDevelopAndPrint(
         }
     }
 
-    // 6. Von Kries paper-white adaptation -> linear sRGB -> Perceptual Gamut Compression -> sRGB OETF
+    // 6. Von Kries paper-white adaptation -> linear sRGB -> Optional Highlight Chroma Preservation
+    //    -> Perceptual Gamut Compression -> sRGB OETF
     float3 xyzAdapted = xyz * u.whiteAdapt.xyz;
-    float3 linRGB = float3(
+    float3 linRGB = max(float3(
         dot(u.xyzToSRGBRow0.xyz, xyzAdapted),
         dot(u.xyzToSRGBRow1.xyz, xyzAdapted),
         dot(u.xyzToSRGBRow2.xyz, xyzAdapted)
-    );
+    ), float3(0.0f));
+
+    // Preserves scene chromaticity across the RA-4 paper Dmin toe & foliage so blue/pink sunset skies
+    // never bleach into neutral gray while extreme speculars still roll off cleanly to paper white.
+    float hiChroma = u.expMatRow0.w;
+    if (u.isBW == 0 && hiChroma > 0.001f) {
+        constexpr sampler sRef(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 refUV;
+        float3 linRef = sourcePixel(source, sRef, gid, float2(W, H), u, p, refUV, p[317])
+            * float3(u.wbGainR, u.wbGainG, u.wbGainB);
+        float yOut = max(luminance(linRGB), 1e-5f);
+        float yRef = max(luminance(linRef), 1e-5f);
+        float3 chromaTarget = linRef * (yOut / yRef);
+        float hiW = smoothstep(0.08f, 0.34f, yOut) * (1.0f - smoothstep(0.88f, 1.12f, yOut));
+        float baseW = 0.32f * smoothstep(0.004f, 0.035f, yOut);
+        float wC = clamp(hiChroma * max(hiW, baseW), 0.0f, 0.85f);
+        linRGB = mix(linRGB, chromaTarget, wC);
+    }
+
     linRGB = compressPerceptualGamut(linRGB, u.gamutCompress);
     float3 outRGB = float3(linearToSrgb(linRGB.r), linearToSrgb(linRGB.g), linearToSrgb(linRGB.b));
     if (p[29] != 0.0f) {

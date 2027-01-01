@@ -118,6 +118,10 @@ struct DevelopRecipe: Codable, Equatable {
     var filmGauge: FilmGauge = .mm35
     /// Perceptual gamut compression (0.0 .. 1.0) preventing clipping/hue twists on neon & extreme highlights.
     var gamutCompression: Float = 0.70
+    /// Optical darkroom local latitude / Dodge & Burn dynamic range preservation (0.0 .. 1.0).
+    var latitude: Float = 0.0
+    /// Chromaticity fidelity across paper print highlight toe & foliage (0.0 .. 1.0).
+    var highlightChroma: Float = 0.0
 
     var aspectRatio: FilmAspectRatio = .full35
     var showDateImprint: Bool = false
@@ -151,6 +155,8 @@ struct DevelopRecipe: Codable, Equatable {
         dirCoupler = try c.decodeIfPresent(Float.self, forKey: .dirCoupler) ?? 0.70
         filmGauge = try c.decodeIfPresent(FilmGauge.self, forKey: .filmGauge) ?? .mm35
         gamutCompression = try c.decodeIfPresent(Float.self, forKey: .gamutCompression) ?? 0.70
+        latitude = min(1, max(0, try c.decodeIfPresent(Float.self, forKey: .latitude) ?? 0.0))
+        highlightChroma = min(1, max(0, try c.decodeIfPresent(Float.self, forKey: .highlightChroma) ?? 0.0))
         aspectRatio = try c.decodeIfPresent(FilmAspectRatio.self, forKey: .aspectRatio) ?? .full35
         showDateImprint = try c.decodeIfPresent(Bool.self, forKey: .showDateImprint) ?? false
         showFilmBorder = try c.decodeIfPresent(Bool.self, forKey: .showFilmBorder) ?? false

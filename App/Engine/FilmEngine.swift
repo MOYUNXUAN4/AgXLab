@@ -50,7 +50,7 @@ struct FilmUniforms {
     var halationRadiusScale: Float = 1.0
     var gamutCompress: Float = 0.70
     var styleMix: Float = 1.0
-    var reserved1: Float = 0.0
+    var latitudeStrength: Float = 0.0
 }
 
 /// Swift mirror of Metal's FilmTile. Rectangles contain x, y, width, height.
@@ -107,6 +107,9 @@ final class FilmEngine {
     let device: MTLDevice?
     private let queue: MTLCommandQueue?
     private let exposePSO: MTLComputePipelineState?
+    private let latExtractPSO: MTLComputePipelineState?
+    private let latBlurHPSO: MTLComputePipelineState?
+    private let latBlurVPSO: MTLComputePipelineState?
     private let halExtractPSO: MTLComputePipelineState?
     private let halBlurHPSO: MTLComputePipelineState?
     private let halBlurVPSO: MTLComputePipelineState?
@@ -159,6 +162,8 @@ final class FilmEngine {
         let exposure: MTLTexture?
         let halationA: MTLTexture?
         let halationB: MTLTexture?
+        let latA: MTLTexture?
+        let latB: MTLTexture?
     }
 
     private var liveScratch: ScratchTextures?
@@ -179,6 +184,9 @@ final class FilmEngine {
             CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &textureCache)
             let lib = dev.makeDefaultLibrary()
             self.exposePSO = lib?.makeFunction(name: "agxExpose").flatMap { try? dev.makeComputePipelineState(function: $0) }
+            self.latExtractPSO = lib?.makeFunction(name: "agxLatitudeExtract").flatMap { try? dev.makeComputePipelineState(function: $0) }
+            self.latBlurHPSO = lib?.makeFunction(name: "agxLatitudeBlurH").flatMap { try? dev.makeComputePipelineState(function: $0) }
+            self.latBlurVPSO = lib?.makeFunction(name: "agxLatitudeBlurV").flatMap { try? dev.makeComputePipelineState(function: $0) }
             self.halExtractPSO = lib?.makeFunction(name: "agxHalationExtract").flatMap { try? dev.makeComputePipelineState(function: $0) }
             self.halBlurHPSO = lib?.makeFunction(name: "agxHalationBlurH").flatMap { try? dev.makeComputePipelineState(function: $0) }
             self.halBlurVPSO = lib?.makeFunction(name: "agxHalationBlurV").flatMap { try? dev.makeComputePipelineState(function: $0) }
@@ -188,6 +196,9 @@ final class FilmEngine {
         } else {
             self.ciContext = CIContext()
             self.exposePSO = nil
+            self.latExtractPSO = nil
+            self.latBlurHPSO = nil
+            self.latBlurVPSO = nil
             self.halExtractPSO = nil
             self.halBlurHPSO = nil
             self.halBlurVPSO = nil
@@ -523,12 +534,20 @@ final class FilmEngine {
         let styleMix = min(1, max(0, recipe.styleStrength / 100))
         let needsExposure = styleMix > 0
         let needsHalation = needsExposure && recipe.halation > 0.001 && !recipe.post.neutralBase
+        let latitude = min(1, max(0, recipe.latitude))
+        let highlightChroma = min(1, max(0, recipe.highlightChroma))
+        let needsLatitude = needsExposure && latitude > 0.001 && !recipe.post.neutralBase
+            && latExtractPSO != nil && latBlurHPSO != nil && latBlurVPSO != nil
+        let latScale = 96.0 / Double(max(1, max(outW, outH)))
+        let latW = max(24, Int((Double(outW) * latScale).rounded()))
+        let latH = max(24, Int((Double(outH) * latScale).rounded()))
+
         var uniforms = FilmUniforms(
             exposureGain: pow(2.0, recipe.exposureEV),
             wbGainR: wb.x,
             wbGainG: wb.y,
             wbGainB: wb.z,
-            expMatRow0: SIMD4(m[0], m[1], m[2], 0),
+            expMatRow0: SIMD4(m[0], m[1], m[2], highlightChroma),
             expMatRow1: SIMD4(m[3], m[4], m[5], 0),
             expMatRow2: SIMD4(m[6], m[7], m[8], 0),
             filmLogEMin: film.logEMin,
@@ -555,7 +574,7 @@ final class FilmEngine {
             halationRadiusScale: gauge.halationRadiusScale,
             gamutCompress: recipe.gamutCompression,
             styleMix: styleMix,
-            reserved1: 0
+            latitudeStrength: needsLatitude ? latitude : 0
         )
 
         let halo = needsHalation ? Int(ceil(8 * 1.75 * max(0.30, gauge.halationRadiusScale))) + 1 : nil
@@ -583,7 +602,8 @@ final class FilmEngine {
             }
             if useLivePool, let liveScratch,
                !needsExposure || (liveScratch.exposure?.width == expW && liveScratch.exposure?.height == expH),
-               !needsHalation || (liveScratch.halationA?.width == halW && liveScratch.halationA?.height == halH) {
+               !needsHalation || (liveScratch.halationA?.width == halW && liveScratch.halationA?.height == halH),
+               !needsLatitude || (liveScratch.latA?.width == latW && liveScratch.latA?.height == latH) {
                 return liveScratch
             }
 
@@ -596,9 +616,16 @@ final class FilmEngine {
             let halationB = needsHalation ? makeStorageTexture(
                 width: halW, height: halH, format: .rgba16Float, device: device, storageMode: .private
             ) : nil
+            let latA = needsLatitude ? makeStorageTexture(
+                width: latW, height: latH, format: .r16Float, device: device, storageMode: .private
+            ) : nil
+            let latB = needsLatitude ? makeStorageTexture(
+                width: latW, height: latH, format: .r16Float, device: device, storageMode: .private
+            ) : nil
             guard !needsExposure || exposure != nil,
-                  !needsHalation || (halationA != nil && halationB != nil) else { return nil }
-            let scratch = ScratchTextures(exposure: exposure, halationA: halationA, halationB: halationB)
+                  !needsHalation || (halationA != nil && halationB != nil),
+                  !needsLatitude || (latA != nil && latB != nil) else { return nil }
+            let scratch = ScratchTextures(exposure: exposure, halationA: halationA, halationB: halationB, latA: latA, latB: latB)
             if useLivePool { liveScratch = scratch }
             return scratch
         }
@@ -614,12 +641,40 @@ final class FilmEngine {
         guard let scratch = allocated else { return false }
 
         let post = recipe.post.metalValues
+        if needsLatitude, let latExtractPSO, let latBlurHPSO, let latBlurVPSO,
+           let latA = scratch.latA, let latB = scratch.latB {
+            var fullSize = SIMD2<UInt32>(UInt32(outW), UInt32(outH))
+            guard let enc = commandBuffer.makeComputeCommandEncoder() else { return false }
+            enc.setComputePipelineState(latExtractPSO)
+            enc.setTexture(input, index: 0)
+            enc.setTexture(latA, index: 1)
+            enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
+            post.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 1) }
+            enc.setBytes(&fullSize, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 2)
+            dispatch(enc, pso: latExtractPSO, width: latW, height: latH)
+            enc.endEncoding()
+
+            for stepValue in [Float(2.2), Float(3.6)] {
+                var step = stepValue
+                for (pso, src, dst) in [(latBlurHPSO, latA, latB), (latBlurVPSO, latB, latA)] {
+                    guard let bEnc = commandBuffer.makeComputeCommandEncoder() else { return false }
+                    bEnc.setComputePipelineState(pso)
+                    bEnc.setTexture(src, index: 0)
+                    bEnc.setTexture(dst, index: 1)
+                    bEnc.setBytes(&step, length: MemoryLayout<Float>.stride, index: 0)
+                    dispatch(bEnc, pso: pso, width: latW, height: latH)
+                    bEnc.endEncoding()
+                }
+            }
+        }
+
         for var tile in renderTiles {
             if needsExposure, let expTex = scratch.exposure {
                 guard let enc = commandBuffer.makeComputeCommandEncoder() else { return false }
                 enc.setComputePipelineState(exposePSO)
                 enc.setTexture(input, index: 0)
                 enc.setTexture(expTex, index: 1)
+                enc.setTexture(scratch.latA ?? input, index: 2)
                 enc.setBytes(&uniforms, length: MemoryLayout<FilmUniforms>.stride, index: 0)
                 post.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 1) }
                 enc.setBytes(&tile, length: MemoryLayout<FilmTile>.stride, index: 2)
